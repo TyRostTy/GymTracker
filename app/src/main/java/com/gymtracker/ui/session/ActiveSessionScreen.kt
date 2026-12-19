@@ -89,7 +89,7 @@ fun ActiveSessionScreen(
     ) { padding ->
       Box(modifier = Modifier.fillMaxSize().padding(padding)) {
         if (exerciseGroups.isEmpty()) {
-            Box(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.Center) {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Text("No exercises logged yet", style = MaterialTheme.typography.titleMedium)
                     Text("Tap + to add an exercise", color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -97,7 +97,7 @@ fun ActiveSessionScreen(
             }
         } else {
             LazyColumn(
-                modifier = Modifier.fillMaxSize().padding(padding),
+                modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(16.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {

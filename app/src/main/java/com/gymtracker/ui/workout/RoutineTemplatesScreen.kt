@@ -1,6 +1,8 @@
 package com.gymtracker.ui.workout
 
+import android.content.Context
 import androidx.compose.foundation.clickable
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -21,7 +23,20 @@ fun RoutineTemplatesScreen(
     viewModel: WorkoutViewModel,
     onBack: () -> Unit
 ) {
+    val context = LocalContext.current
+    val prefs = remember { context.getSharedPreferences("routine_templates", Context.MODE_PRIVATE) }
+    var hiddenIds by remember { mutableStateOf(prefs.getStringSet("hidden_ids", emptySet()) ?: emptySet()) }
+    var showHidden by remember { mutableStateOf(false) }
     var added by remember { mutableStateOf<Pair<String, Int>?>(null) }
+
+    fun setHidden(id: String, hide: Boolean) {
+        val updated = if (hide) hiddenIds + id else hiddenIds - id
+        hiddenIds = updated
+        prefs.edit().putStringSet("hidden_ids", updated.toSet()).apply()
+        if (updated.isEmpty()) showHidden = false
+    }
+
+    val visibleTemplates = RoutineTemplates.all.filter { showHidden || it.id !in hiddenIds }
 
     Scaffold(
         topBar = {
@@ -42,10 +57,23 @@ fun RoutineTemplatesScreen(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            items(RoutineTemplates.all, key = { it.id }) { template ->
-                TemplateCard(template = template, onAdd = {
-                    viewModel.addRoutineTemplate(template) { count -> added = template.title to count }
-                })
+            items(visibleTemplates, key = { it.id }) { template ->
+                TemplateCard(
+                    template = template,
+                    isHidden = template.id in hiddenIds,
+                    onToggleHidden = { setHidden(template.id, template.id !in hiddenIds) },
+                    onAdd = {
+                        viewModel.addRoutineTemplate(template) { count -> added = template.title to count }
+                    }
+                )
+            }
+            if (hiddenIds.isNotEmpty()) {
+                item {
+                    TextButton(onClick = { showHidden = !showHidden }, modifier = Modifier.fillMaxWidth()) {
+                        Text(if (showHidden) "Hide hidden templates again"
+                             else "Show ${hiddenIds.size} hidden ${if (hiddenIds.size == 1) "template" else "templates"}")
+                    }
+                }
             }
             item { Spacer(Modifier.height(24.dp)) }
         }
@@ -66,11 +94,30 @@ fun RoutineTemplatesScreen(
 }
 
 @Composable
-private fun TemplateCard(template: RoutineTemplate, onAdd: () -> Unit) {
+private fun TemplateCard(
+    template: RoutineTemplate,
+    isHidden: Boolean,
+    onToggleHidden: () -> Unit,
+    onAdd: () -> Unit
+) {
     var expanded by remember { mutableStateOf(false) }
     Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
         Column(modifier = Modifier.padding(16.dp)) {
-            Text(template.title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+            Row(verticalAlignment = Alignment.Top) {
+                Text(template.title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold,
+                    modifier = Modifier.weight(1f))
+                IconButton(onClick = onToggleHidden, modifier = Modifier.size(32.dp)) {
+                    Icon(
+                        if (isHidden) Icons.Default.Visibility else Icons.Default.VisibilityOff,
+                        contentDescription = if (isHidden) "Unhide template" else "Hide template",
+                        modifier = Modifier.size(20.dp),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+            if (isHidden) {
+                Text("Hidden", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
+            }
             Spacer(Modifier.height(4.dp))
             Text("${template.level}  •  ${template.daysPerWeek}x per week",
                 style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)

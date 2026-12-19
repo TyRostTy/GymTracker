@@ -12,7 +12,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.foundation.clickable
+import com.gymtracker.data.model.Exercise
 import com.gymtracker.data.model.PlanExercise
+import kotlinx.coroutines.flow.first
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -28,6 +31,8 @@ fun PlanDetailScreen(
     val plan = plans.firstOrNull { it.id == planId }
     var exerciseToEdit by remember { mutableStateOf<PlanExercise?>(null) }
     var exerciseToDelete by remember { mutableStateOf<PlanExercise?>(null) }
+    var exerciseToSwap by remember { mutableStateOf<PlanExercise?>(null) }
+    var showEditPlan by remember { mutableStateOf(false) }
 
     Scaffold(
         topBar = {
@@ -36,6 +41,7 @@ fun PlanDetailScreen(
                 navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.Default.ArrowBack, "Back") } },
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
                 actions = {
+                    IconButton(onClick = { showEditPlan = true }) { Icon(Icons.Default.Edit, "Edit plan") }
                     if (exercises.isNotEmpty()) {
                         IconButton(onClick = { plan?.let { onStartSession(planId) } }) {
                             Icon(Icons.Default.PlayArrow, "Start Workout", tint = MaterialTheme.colorScheme.primary)
@@ -75,6 +81,7 @@ fun PlanDetailScreen(
                     ExerciseRow(
                         planExercise = pe,
                         onEdit = { exerciseToEdit = pe },
+                        onSwap = { exerciseToSwap = pe },
                         onDelete = { exerciseToDelete = pe }
                     )
                 }
@@ -103,6 +110,31 @@ fun PlanDetailScreen(
         )
     }
 
+    exerciseToSwap?.let { pe ->
+        SwapExerciseDialog(
+            planExercise = pe,
+            viewModel = viewModel,
+            onDismiss = { exerciseToSwap = null },
+            onPick = { alt ->
+                viewModel.updatePlanExercise(pe.copy(exerciseId = alt.id, exerciseName = alt.name))
+                exerciseToSwap = null
+            }
+        )
+    }
+
+    if (showEditPlan) {
+        plan?.let { p ->
+            EditPlanDialog(
+                name = p.name, description = p.description, daysPerWeek = p.daysPerWeek,
+                onDismiss = { showEditPlan = false },
+                onSave = { name, desc, days ->
+                    viewModel.updatePlan(p.copy(name = name, description = desc, daysPerWeek = days))
+                    showEditPlan = false
+                }
+            )
+        }
+    }
+
     exerciseToDelete?.let { pe ->
         AlertDialog(
             onDismissRequest = { exerciseToDelete = null },
@@ -118,7 +150,7 @@ fun PlanDetailScreen(
 }
 
 @Composable
-private fun ExerciseRow(planExercise: PlanExercise, onEdit: () -> Unit, onDelete: () -> Unit) {
+private fun ExerciseRow(planExercise: PlanExercise, onEdit: () -> Unit, onSwap: () -> Unit, onDelete: () -> Unit) {
     Card(
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
     ) {
@@ -141,11 +173,95 @@ private fun ExerciseRow(planExercise: PlanExercise, onEdit: () -> Unit, onDelete
                 }
             }
             Row {
+                IconButton(onClick = onSwap) {
+                    Icon(Icons.Default.SwapHoriz, "Swap exercise", modifier = Modifier.size(20.dp),
+                        tint = MaterialTheme.colorScheme.primary)
+                }
                 IconButton(onClick = onEdit) { Icon(Icons.Default.Edit, "Edit", modifier = Modifier.size(20.dp)) }
                 IconButton(onClick = onDelete) { Icon(Icons.Default.Close, "Remove", modifier = Modifier.size(20.dp), tint = MaterialTheme.colorScheme.error) }
             }
         }
     }
+}
+
+@Composable
+private fun SwapExerciseDialog(
+    planExercise: PlanExercise,
+    viewModel: WorkoutViewModel,
+    onDismiss: () -> Unit,
+    onPick: (Exercise) -> Unit
+) {
+    var alternatives by remember { mutableStateOf<List<Exercise>?>(null) }
+    LaunchedEffect(planExercise.exerciseId) {
+        val all = viewModel.allExercises.first()
+        val current = all.firstOrNull { it.id == planExercise.exerciseId }
+        alternatives = if (current == null) emptyList() else viewModel.getAlternativeExercises(current)
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Swap ${planExercise.exerciseName}") },
+        text = {
+            val alts = alternatives
+            when {
+                alts == null -> Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator()
+                }
+                alts.isEmpty() -> Text("No similar exercises found.")
+                else -> Column {
+                    Text("Sets, reps and rest stay the same.", style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Spacer(Modifier.height(8.dp))
+                    LazyColumn(modifier = Modifier.heightIn(max = 360.dp)) {
+                        items(alts, key = { it.id }) { alt ->
+                            ListItem(
+                                headlineContent = { Text(alt.name, fontWeight = FontWeight.Medium) },
+                                supportingContent = {
+                                    Text("${alt.equipmentType} • ${alt.muscleGroups}",
+                                        style = MaterialTheme.typography.bodySmall)
+                                },
+                                modifier = Modifier.clickable { onPick(alt) }
+                            )
+                            HorizontalDivider(thickness = 0.5.dp)
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
+    )
+}
+
+@Composable
+private fun EditPlanDialog(
+    name: String, description: String, daysPerWeek: Int,
+    onDismiss: () -> Unit, onSave: (String, String, Int) -> Unit
+) {
+    var n by remember { mutableStateOf(name) }
+    var d by remember { mutableStateOf(description) }
+    var days by remember { mutableStateOf(daysPerWeek.toString()) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Edit Plan") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                OutlinedTextField(value = n, onValueChange = { n = it }, label = { Text("Plan name") },
+                    modifier = Modifier.fillMaxWidth(), singleLine = true)
+                OutlinedTextField(value = d, onValueChange = { d = it }, label = { Text("Description") },
+                    modifier = Modifier.fillMaxWidth(), minLines = 2)
+                OutlinedTextField(value = days, onValueChange = { days = it }, label = { Text("Days per week") },
+                    keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                        keyboardType = androidx.compose.ui.text.input.KeyboardType.Number),
+                    modifier = Modifier.fillMaxWidth(), singleLine = true)
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = { onSave(n.trim(), d.trim(), (days.toIntOrNull() ?: daysPerWeek).coerceIn(1, 7)) },
+                enabled = n.isNotBlank()
+            ) { Text("Save") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
+    )
 }
 
 @Composable
