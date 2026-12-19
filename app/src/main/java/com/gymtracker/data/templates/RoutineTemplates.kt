@@ -178,7 +178,80 @@ object RoutineTemplates {
         )
     )
 
+    private val fullBodyDumbbell = RoutineTemplate(
+        id = "fullbody_3day_dumbbell",
+        title = "3-Day Full Body - Dumbbells Only",
+        level = "Beginner / intermediate",
+        equipment = "Dumbbells (a bench helps)",
+        daysPerWeek = 3,
+        summary = "Three full-body days (A, B, C) with a rest day between each, e.g. Mon/Wed/Fri. Each day covers legs, push, pull and core. When you hit the top of a rep range on every set, use heavier dumbbells.",
+        source = "Original GymTracker template using the standard A/B/C full-body structure",
+        workouts = listOf(
+            TemplateWorkout("Day A", listOf(
+                TemplateExercise("Dumbbell Goblet Squat", 3, "8-12", 90),
+                TemplateExercise("Dumbbell Bench Press", 3, "8-12", 90, "Floor press if you have no bench"),
+                TemplateExercise("Dumbbell Row (Single-Arm)", 3, "8-12", 75),
+                TemplateExercise("Dumbbell Romanian Deadlift", 3, "10-12", 90),
+                TemplateExercise("Dumbbell Lateral Raise", 2, "12-15", 45),
+                TemplateExercise("Plank", 3, "30-45s", 45)
+            )),
+            TemplateWorkout("Day B", listOf(
+                TemplateExercise("Bulgarian Split Squat", 3, "8-10", 90, "Per leg"),
+                TemplateExercise("Dumbbell Shoulder Press", 3, "8-12", 90),
+                TemplateExercise("Dumbbell Row (Single-Arm)", 3, "10-12", 75),
+                TemplateExercise("Dumbbell Hip Thrust", 3, "10-12", 75),
+                TemplateExercise("Dumbbell Curl", 2, "10-12", 45),
+                TemplateExercise("Dumbbell Overhead Extension", 2, "10-12", 45)
+            )),
+            TemplateWorkout("Day C", listOf(
+                TemplateExercise("Dumbbell Lunges", 3, "10-12", 75, "Per leg"),
+                TemplateExercise("Incline Dumbbell Press", 3, "8-12", 90, "Flat bench or floor if you have no incline"),
+                TemplateExercise("Dumbbell Row (Single-Arm)", 3, "8-12", 75),
+                TemplateExercise("Dumbbell Romanian Deadlift", 3, "8-10", 90),
+                TemplateExercise("Dumbbell Chest Fly", 2, "12-15", 60),
+                TemplateExercise("Dumbbell Calf Raise", 2, "12-15", 45),
+                TemplateExercise("Side Plank", 2, "20-30s", 45, "Each side")
+            ))
+        )
+    )
+
+    private val fullBodyFullEquipment = RoutineTemplate(
+        id = "fullbody_3day_full",
+        title = "3-Day Full Body - Full Equipment",
+        level = "Beginner / intermediate",
+        equipment = "Barbell, rack, bench, dumbbells, cables, leg machines, pull-up bar",
+        daysPerWeek = 3,
+        summary = "Three full-body days (A, B, C) with a rest day between each, e.g. Mon/Wed/Fri. Heavier compound lifts first, then machine and cable accessories. Add weight when you hit the top of the rep range on every set.",
+        source = "Original GymTracker template using the standard A/B/C full-body structure",
+        workouts = listOf(
+            TemplateWorkout("Day A", listOf(
+                TemplateExercise("Barbell Back Squat", 3, "5-8", 150),
+                TemplateExercise("Barbell Bench Press", 3, "5-8", 120),
+                TemplateExercise("Barbell Bent-Over Row", 3, "6-8", 120),
+                TemplateExercise("Cable Tricep Pushdown", 2, "10-12", 60),
+                TemplateExercise("Plank", 3, "30-45s", 45)
+            )),
+            TemplateWorkout("Day B", listOf(
+                TemplateExercise("Barbell Deadlift", 3, "5", 180),
+                TemplateExercise("Barbell Overhead Press", 3, "6-8", 120),
+                TemplateExercise("Pull-Up", 3, "6-10", 120, "Use Lat Pulldown if you can't do 6 yet"),
+                TemplateExercise("Leg Press", 3, "10-12", 90),
+                TemplateExercise("Cable Bicep Curl", 2, "10-12", 60),
+                TemplateExercise("Hanging Leg Raise", 3, "8-12", 60)
+            )),
+            TemplateWorkout("Day C", listOf(
+                TemplateExercise("Romanian Deadlift (Barbell)", 3, "8-10", 120),
+                TemplateExercise("Incline Barbell Bench Press", 3, "8-10", 120),
+                TemplateExercise("Lat Pulldown", 3, "8-12", 90),
+                TemplateExercise("Leg Curl", 3, "10-12", 75),
+                TemplateExercise("Dumbbell Lateral Raise", 3, "12-15", 45),
+                TemplateExercise("Cable Crunch", 3, "10-15", 45)
+            ))
+        )
+    )
+
     val all: List<RoutineTemplate> = listOf(
+        fullBodyDumbbell, fullBodyFullEquipment,
         basicBeginner, dumbbellStopgap, bodyweightRr, dumbbellStarter, dumbbellPpl, metallicadpaPpl
     )
 }
