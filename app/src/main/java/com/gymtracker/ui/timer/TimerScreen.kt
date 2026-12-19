@@ -1,11 +1,16 @@
 package com.gymtracker.ui.timer
 
+import android.app.Application
+import android.content.Context
 import android.media.AudioManager
 import android.media.ToneGenerator
 import android.view.WindowManager
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
@@ -14,41 +19,46 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.lifecycle.ViewModel
-import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.*
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 
 // ─────────────────────────────────────────────────────────────────────────────
 // ViewModel
 // ─────────────────────────────────────────────────────────────────────────────
 
-enum class TimerMode { SET, CONTINUOUS }
+enum class TimerMode(val title: String) { SET("Set Timer"), CONTINUOUS("Interval Timer") }
 enum class TimerPhase { IDLE, RUNNING, BEEPING, PAUSED, FINISHED }
 
-class TimerViewModel : ViewModel() {
+class TimerViewModel(application: Application) : AndroidViewModel(application) {
+
+    private val prefs = application.getSharedPreferences("timer_settings", Context.MODE_PRIVATE)
 
     private val _mode = MutableStateFlow(TimerMode.SET)
     val mode: StateFlow<TimerMode> = _mode
 
     // SET mode
-    private val _setDuration = MutableStateFlow(60)
+    private val _setDuration = MutableStateFlow(prefs.getInt("set", 60))
     val setDuration: StateFlow<Int> = _setDuration
 
     // CONTINUOUS mode
-    private val _time1 = MutableStateFlow(45)
-    private val _time2 = MutableStateFlow(60)
-    private val _repeatCount = MutableStateFlow(0)      // 0 = infinite
+    private val _time1 = MutableStateFlow(prefs.getInt("time1", 45))
+    private val _time2 = MutableStateFlow(prefs.getInt("time2", 60))
+    private val _gapSeconds = MutableStateFlow(prefs.getInt("gap", DEFAULT_GAP_SECONDS))
+    private val _repeatCount = MutableStateFlow(prefs.getInt("repeats", 0))      // 0 = infinite
     val time1: StateFlow<Int> = _time1
     val time2: StateFlow<Int> = _time2
+    val gapSeconds: StateFlow<Int> = _gapSeconds
     val repeatCount: StateFlow<Int> = _repeatCount
 
     // Runtime state
@@ -58,7 +68,7 @@ class TimerViewModel : ViewModel() {
     private val _phase = MutableStateFlow(TimerPhase.IDLE)
     val phase: StateFlow<TimerPhase> = _phase
 
-    private val _beepCountdown = MutableStateFlow(3)
+    private val _beepCountdown = MutableStateFlow(_gapSeconds.value)
     val beepCountdown: StateFlow<Int> = _beepCountdown
 
     private val _currentRepeat = MutableStateFlow(0)
@@ -74,10 +84,15 @@ class TimerViewModel : ViewModel() {
     private var phaseStart = 0L
 
     fun setMode(m: TimerMode) { _mode.value = m; reset() }
-    fun setSetDuration(s: Int) { _setDuration.value = s.coerceIn(1, 999) }
-    fun setTime1(s: Int) { _time1.value = s.coerceIn(1, 999) }
-    fun setTime2(s: Int) { _time2.value = s.coerceIn(1, 999) }
-    fun setRepeatCount(n: Int) { _repeatCount.value = n.coerceAtLeast(0) }
+    fun setSetDuration(s: Int) { _setDuration.value = s.coerceIn(1, 999); prefs.edit().putInt("set", _setDuration.value).apply() }
+    fun setTime1(s: Int) { _time1.value = s.coerceIn(1, 999); prefs.edit().putInt("time1", _time1.value).apply() }
+    fun setTime2(s: Int) { _time2.value = s.coerceIn(1, 999); prefs.edit().putInt("time2", _time2.value).apply() }
+    fun setGapSeconds(s: Int) {
+        _gapSeconds.value = s.coerceIn(0, MAX_GAP_SECONDS)
+        _beepCountdown.value = _gapSeconds.value
+        prefs.edit().putInt("gap", _gapSeconds.value).apply()
+    }
+    fun setRepeatCount(n: Int) { _repeatCount.value = n.coerceIn(0, 999); prefs.edit().putInt("repeats", _repeatCount.value).apply() }
 
     fun start() {
         if (_phase.value == TimerPhase.RUNNING) return
@@ -100,7 +115,7 @@ class TimerViewModel : ViewModel() {
         _elapsed.value = 0
         _currentRepeat.value = 0
         _isTimeOneActive.value = true
-        _beepCountdown.value = 3
+        _beepCountdown.value = _gapSeconds.value
         _phase.value = TimerPhase.IDLE
         _shouldBeep.value = false
     }
@@ -133,12 +148,14 @@ class TimerViewModel : ViewModel() {
 
     private suspend fun runContinuousTimer() {
         val maxRepeats = _repeatCount.value
+        // When resuming after a pause, carry on from where the current interval left off.
+        var carried = _elapsed.value
 
         while (true) {
-            // Run active phase
             val target = if (_isTimeOneActive.value) _time1.value else _time2.value
-            phaseStart = System.currentTimeMillis()
-            _elapsed.value = 0
+            phaseStart = System.currentTimeMillis() - carried * 1000L
+            _elapsed.value = carried
+            carried = 0
 
             while (true) {
                 delay(200)
@@ -148,24 +165,26 @@ class TimerViewModel : ViewModel() {
                 if (e >= target) break
             }
 
-            // 3-second beep transition
-            _phase.value = TimerPhase.BEEPING
-            repeat(3) { i ->
+            // Rest/gap between intervals: one beep per second for the length of the gap.
+            val gap = _gapSeconds.value
+            if (gap > 0) {
+                _phase.value = TimerPhase.BEEPING
+                for (i in 0 until gap) {
+                    if (_phase.value != TimerPhase.BEEPING) return
+                    _beepCountdown.value = gap - i
+                    triggerBeep()
+                    delay(1000)
+                }
                 if (_phase.value != TimerPhase.BEEPING) return
-                _beepCountdown.value = 3 - i
+                _phase.value = TimerPhase.RUNNING
+            } else {
                 triggerBeep()
-                delay(1000)
             }
-            if (_phase.value != TimerPhase.BEEPING) return
-            _phase.value = TimerPhase.RUNNING
 
-            // Advance — increment repeat count when time2 phase ends
+            // Advance. A cycle is complete when the second interval ends.
             val wasTime1 = _isTimeOneActive.value
             _isTimeOneActive.value = !wasTime1
-            if (wasTime1) {
-                // just finished time1, switching to time2 — no repeat increment yet
-            } else {
-                // just finished time2, one full cycle done
+            if (!wasTime1) {
                 val r = _currentRepeat.value + 1
                 _currentRepeat.value = r
                 if (maxRepeats > 0 && r >= maxRepeats) {
@@ -179,10 +198,8 @@ class TimerViewModel : ViewModel() {
     }
 
     companion object {
-        val Factory: ViewModelProvider.Factory = object : ViewModelProvider.Factory {
-            @Suppress("UNCHECKED_CAST")
-            override fun <T : ViewModel> create(modelClass: Class<T>) = TimerViewModel() as T
-        }
+        const val DEFAULT_GAP_SECONDS = 5
+        const val MAX_GAP_SECONDS = 60
     }
 }
 
@@ -199,11 +216,14 @@ fun TimerScreen(viewModel: TimerViewModel) {
     val setDuration by viewModel.setDuration.collectAsState()
     val time1 by viewModel.time1.collectAsState()
     val time2 by viewModel.time2.collectAsState()
+    val gap by viewModel.gapSeconds.collectAsState()
     val repeatCount by viewModel.repeatCount.collectAsState()
     val currentRepeat by viewModel.currentRepeat.collectAsState()
     val isTime1Active by viewModel.isTimeOneActive.collectAsState()
     val beepCountdown by viewModel.beepCountdown.collectAsState()
     val shouldBeep by viewModel.shouldBeep.collectAsState()
+
+    val isSetup = phase == TimerPhase.IDLE || phase == TimerPhase.FINISHED
 
     // Keep screen on while timer runs
     val view = LocalView.current
@@ -230,11 +250,8 @@ fun TimerScreen(viewModel: TimerViewModel) {
     }
 
     val bgColor by animateColorAsState(
-        targetValue = when (phase) {
-            TimerPhase.BEEPING -> MaterialTheme.colorScheme.errorContainer
-            TimerPhase.FINISHED -> MaterialTheme.colorScheme.primaryContainer
-            else -> MaterialTheme.colorScheme.background
-        },
+        targetValue = if (phase == TimerPhase.BEEPING) MaterialTheme.colorScheme.errorContainer
+                      else MaterialTheme.colorScheme.background,
         label = "bg"
     )
 
@@ -242,119 +259,162 @@ fun TimerScreen(viewModel: TimerViewModel) {
         topBar = {
             TopAppBar(
                 title = { Text("Timer", fontWeight = FontWeight.Bold) },
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background)
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent)
             )
         },
         containerColor = bgColor
     ) { padding ->
-        Column(
-            modifier = Modifier.fillMaxSize().padding(padding).padding(24.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(24.dp)
-        ) {
+        Column(modifier = Modifier.fillMaxSize().padding(padding)) {
+            if (isSetup) {
+                // ── Setup: scrollable, with the Start button always visible below ──
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    if (phase == TimerPhase.FINISHED) {
+                        Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)) {
+                            Row(modifier = Modifier.fillMaxWidth().padding(16.dp),
+                                verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Default.CheckCircle, null, tint = MaterialTheme.colorScheme.primary)
+                                Spacer(Modifier.width(12.dp))
+                                Text("Finished!", fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
 
-            // Mode selector
-            if (phase == TimerPhase.IDLE || phase == TimerPhase.FINISHED) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    TimerMode.entries.forEach { m ->
-                        FilterChip(selected = mode == m, onClick = { viewModel.setMode(m) },
-                            label = { Text(m.name) })
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        TimerMode.entries.forEach { m ->
+                            FilterChip(
+                                selected = mode == m, onClick = { viewModel.setMode(m) },
+                                label = { Text(m.title, modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center) },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+
+                    when (mode) {
+                        TimerMode.SET -> SetModeConfig(setDuration, viewModel::setSetDuration)
+                        TimerMode.CONTINUOUS -> IntervalConfig(
+                            time1, time2, gap, repeatCount,
+                            viewModel::setTime1, viewModel::setTime2,
+                            viewModel::setGapSeconds, viewModel::setRepeatCount
+                        )
                     }
                 }
-            }
 
-            // Config panel (only when idle)
-            if (phase == TimerPhase.IDLE || phase == TimerPhase.FINISHED) {
-                when (mode) {
-                    TimerMode.SET -> SetModeConfig(setDuration, viewModel::setSetDuration)
-                    TimerMode.CONTINUOUS -> ContinuousModeConfig(
-                        time1, time2, repeatCount,
-                        viewModel::setTime1, viewModel::setTime2, viewModel::setRepeatCount
+                Button(
+                    onClick = { viewModel.reset(); viewModel.start() },
+                    modifier = Modifier.fillMaxWidth().padding(16.dp).height(56.dp)
+                ) {
+                    Icon(Icons.Default.PlayArrow, null)
+                    Spacer(Modifier.width(8.dp))
+                    Text(if (phase == TimerPhase.FINISHED) "Run Again" else "Start",
+                        style = MaterialTheme.typography.titleMedium)
+                }
+            } else {
+                // ── Running / paused: big countdown ──
+                val resting = phase == TimerPhase.BEEPING && mode == TimerMode.CONTINUOUS
+                val target = when {
+                    mode == TimerMode.SET -> setDuration
+                    resting -> gap
+                    isTime1Active -> time1
+                    else -> time2
+                }
+                val remaining = when {
+                    mode == TimerMode.SET -> (setDuration - elapsed).coerceAtLeast(0)
+                    resting -> beepCountdown
+                    else -> (target - elapsed).coerceAtLeast(0)
+                }
+                val phaseLabel = when {
+                    mode == TimerMode.SET -> if (phase == TimerPhase.BEEPING) "TIME'S UP" else "REMAINING"
+                    resting -> "REST"
+                    isTime1Active -> "WORK 1"
+                    else -> "WORK 2"
+                }
+                val phaseColor = when {
+                    mode == TimerMode.SET -> MaterialTheme.colorScheme.primary
+                    resting -> MaterialTheme.colorScheme.error
+                    isTime1Active -> MaterialTheme.colorScheme.primary
+                    else -> MaterialTheme.colorScheme.secondary
+                }
+
+                Column(
+                    modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 24.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center
+                ) {
+                    Surface(color = phaseColor.copy(alpha = 0.18f), shape = RoundedCornerShape(50)) {
+                        Text(phaseLabel, modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
+                            style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold,
+                            color = phaseColor)
+                    }
+                    Spacer(Modifier.height(16.dp))
+                    Text(formatTime(remaining), fontSize = 104.sp, fontWeight = FontWeight.Bold,
+                        textAlign = TextAlign.Center, color = MaterialTheme.colorScheme.onBackground)
+                    Spacer(Modifier.height(16.dp))
+                    LinearProgressIndicator(
+                        progress = { (remaining.toFloat() / target.coerceAtLeast(1)).coerceIn(0f, 1f) },
+                        modifier = Modifier.fillMaxWidth().height(10.dp),
+                        color = phaseColor,
+                        trackColor = phaseColor.copy(alpha = 0.2f)
                     )
-                }
-            }
-
-            Spacer(Modifier.weight(1f))
-
-            // Big clock display
-            val displaySeconds = when {
-                phase == TimerPhase.BEEPING -> beepCountdown
-                mode == TimerMode.SET -> (setDuration - elapsed).coerceAtLeast(0)
-                else -> elapsed
-            }
-            val label = when {
-                phase == TimerPhase.BEEPING -> "REST"
-                phase == TimerPhase.FINISHED -> "DONE"
-                mode == TimerMode.CONTINUOUS && phase != TimerPhase.IDLE ->
-                    if (isTime1Active) "WORK 1" else "WORK 2"
-                else -> if (mode == TimerMode.SET) "REMAINING" else "ELAPSED"
-            }
-
-            Text(label, style = MaterialTheme.typography.titleMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant)
-
-            Text(
-                formatTime(displaySeconds),
-                fontSize = 80.sp,
-                fontWeight = FontWeight.Bold,
-                textAlign = TextAlign.Center,
-                color = when (phase) {
-                    TimerPhase.BEEPING -> MaterialTheme.colorScheme.error
-                    TimerPhase.FINISHED -> MaterialTheme.colorScheme.primary
-                    else -> MaterialTheme.colorScheme.onBackground
-                }
-            )
-
-            if (mode == TimerMode.CONTINUOUS && phase != TimerPhase.IDLE) {
-                val cycleText = if (repeatCount == 0) "Cycle $currentRepeat (∞)"
-                else "Cycle $currentRepeat / $repeatCount"
-                Text(cycleText, style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-
-            if (mode == TimerMode.SET && phase == TimerPhase.RUNNING) {
-                LinearProgressIndicator(
-                    progress = { (elapsed.toFloat() / setDuration.toFloat()).coerceIn(0f, 1f) },
-                    modifier = Modifier.fillMaxWidth().height(6.dp)
-                )
-            }
-
-            Spacer(Modifier.weight(1f))
-
-            // Controls
-            Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                when (phase) {
-                    TimerPhase.IDLE, TimerPhase.FINISHED -> {
-                        Button(onClick = { viewModel.reset(); viewModel.start() },
-                            modifier = Modifier.weight(1f)) {
-                            Icon(Icons.Default.PlayArrow, null)
-                            Spacer(Modifier.width(8.dp))
-                            Text(if (phase == TimerPhase.FINISHED) "Restart" else "Start")
+                    if (mode == TimerMode.CONTINUOUS) {
+                        Spacer(Modifier.height(24.dp))
+                        val cycleNow = currentRepeat + 1
+                        Text(
+                            if (repeatCount == 0) "Cycle $cycleNow" else "Cycle $cycleNow of $repeatCount",
+                            style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Medium
+                        )
+                        val nextText = when {
+                            resting -> "Next: ${if (isTime1Active) "Work 2 (${time2}s)" else "Work 1 (${time1}s)"}"
+                            isTime1Active -> "Next: ${if (gap > 0) "rest ${gap}s, then " else ""}Work 2 (${time2}s)"
+                            else -> "Next: ${if (gap > 0) "rest ${gap}s, then " else ""}Work 1 (${time1}s)"
                         }
+                        Text(nextText, style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
-                    TimerPhase.RUNNING, TimerPhase.BEEPING -> {
-                        OutlinedButton(onClick = viewModel::pause, modifier = Modifier.weight(1f)) {
-                            Icon(Icons.Default.Pause, null)
-                            Spacer(Modifier.width(8.dp))
-                            Text("Pause")
-                        }
-                        Button(onClick = viewModel::reset, modifier = Modifier.weight(1f),
-                            colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)) {
-                            Icon(Icons.Default.Stop, null)
-                            Spacer(Modifier.width(8.dp))
-                            Text("End")
-                        }
+                    if (phase == TimerPhase.PAUSED) {
+                        Spacer(Modifier.height(16.dp))
+                        Text("Paused", style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
-                    TimerPhase.PAUSED -> {
-                        OutlinedButton(onClick = viewModel::reset, modifier = Modifier.weight(1f)) {
-                            Icon(Icons.Default.Stop, null)
-                            Spacer(Modifier.width(8.dp))
-                            Text("Reset")
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(16.dp)
+                ) {
+                    when (phase) {
+                        TimerPhase.PAUSED -> {
+                            OutlinedButton(onClick = viewModel::reset, modifier = Modifier.weight(1f).height(56.dp)) {
+                                Icon(Icons.Default.Stop, null)
+                                Spacer(Modifier.width(8.dp))
+                                Text("End")
+                            }
+                            Button(onClick = viewModel::resume, modifier = Modifier.weight(1f).height(56.dp)) {
+                                Icon(Icons.Default.PlayArrow, null)
+                                Spacer(Modifier.width(8.dp))
+                                Text("Resume")
+                            }
                         }
-                        Button(onClick = viewModel::resume, modifier = Modifier.weight(1f)) {
-                            Icon(Icons.Default.PlayArrow, null)
-                            Spacer(Modifier.width(8.dp))
-                            Text("Resume")
+                        else -> {
+                            OutlinedButton(onClick = viewModel::pause, modifier = Modifier.weight(1f).height(56.dp)) {
+                                Icon(Icons.Default.Pause, null)
+                                Spacer(Modifier.width(8.dp))
+                                Text("Pause")
+                            }
+                            Button(
+                                onClick = viewModel::reset, modifier = Modifier.weight(1f).height(56.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+                            ) {
+                                Icon(Icons.Default.Stop, null)
+                                Spacer(Modifier.width(8.dp))
+                                Text("End")
+                            }
                         }
                     }
                 }
@@ -362,29 +422,33 @@ fun TimerScreen(viewModel: TimerViewModel) {
         }
     }
 }
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Setup panels
+// ─────────────────────────────────────────────────────────────────────────────
 
 @Composable
 private fun SetModeConfig(duration: Int, onSet: (Int) -> Unit) {
-    var text by remember(duration) { mutableStateOf(duration.toString()) }
+    StepperCard(
+        title = "Countdown", subtitle = "Beeps when time is up (max 999 s)",
+        accent = MaterialTheme.colorScheme.primary,
+        value = duration, step = 5, min = 1, max = 999, unit = "sec", onChange = onSet
+    )
     Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
-        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text("Countdown Duration", fontWeight = FontWeight.Bold)
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                IconButton(onClick = { onSet(duration - 5) }) { Icon(Icons.Default.Remove, null) }
-                OutlinedTextField(
-                    value = text, onValueChange = { text = it; it.toIntOrNull()?.let(onSet) },
-                    suffix = { Text("sec") },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    modifier = Modifier.weight(1f), singleLine = true,
-                    textStyle = androidx.compose.ui.text.TextStyle(textAlign = TextAlign.Center, fontSize = 24.sp, fontWeight = FontWeight.Bold)
-                )
-                IconButton(onClick = { onSet(duration + 5) }) { Icon(Icons.Default.Add, null) }
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                listOf(30, 60, 90, 120, 180, 300).forEach { s ->
-                    FilterChip(selected = duration == s, onClick = { onSet(s); text = s.toString() },
-                        label = { Text(if (s >= 60) "${s / 60}m${if (s % 60 > 0) "${s % 60}s" else ""}" else "${s}s",
-                            style = MaterialTheme.typography.bodySmall) })
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Quick pick", style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+            // Two short rows keep the chips readable on narrow screens.
+            val presets = listOf(30, 60, 90, 120, 180, 300)
+            presets.chunked(3).forEach { row ->
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    row.forEach { s ->
+                        FilterChip(
+                            selected = duration == s, onClick = { onSet(s) },
+                            label = { Text(presetLabel(s), modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center) },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
                 }
             }
         }
@@ -392,49 +456,97 @@ private fun SetModeConfig(duration: Int, onSet: (Int) -> Unit) {
 }
 
 @Composable
-private fun ContinuousModeConfig(
-    time1: Int, time2: Int, repeats: Int,
-    onTime1: (Int) -> Unit, onTime2: (Int) -> Unit, onRepeats: (Int) -> Unit
+private fun IntervalConfig(
+    time1: Int, time2: Int, gap: Int, repeats: Int,
+    onTime1: (Int) -> Unit, onTime2: (Int) -> Unit, onGap: (Int) -> Unit, onRepeats: (Int) -> Unit
 ) {
-    var t1Text by remember(time1) { mutableStateOf(time1.toString()) }
-    var t2Text by remember(time2) { mutableStateOf(time2.toString()) }
-    var rText by remember(repeats) { mutableStateOf(if (repeats == 0) "" else repeats.toString()) }
+    StepperCard(
+        title = "Work 1", subtitle = "First interval",
+        accent = MaterialTheme.colorScheme.primary,
+        value = time1, step = 5, min = 1, max = 999, unit = "sec", onChange = onTime1
+    )
+    StepperCard(
+        title = "Work 2", subtitle = "Second interval",
+        accent = MaterialTheme.colorScheme.secondary,
+        value = time2, step = 5, min = 1, max = 999, unit = "sec", onChange = onTime2
+    )
+    StepperCard(
+        title = "Rest between", subtitle = "Beeps once per second (0 = single beep, no rest)",
+        accent = MaterialTheme.colorScheme.error,
+        value = gap, step = 1, min = 0, max = TimerViewModel.MAX_GAP_SECONDS, unit = "sec", onChange = onGap
+    )
+    StepperCard(
+        title = "Cycles", subtitle = "One cycle = Work 1 + Work 2. Leave at 0 to run until you stop",
+        accent = MaterialTheme.colorScheme.tertiary,
+        value = repeats, step = 1, min = 0, max = 999, unit = "", zeroText = "∞", onChange = onRepeats
+    )
 
-    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
-        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-            Text("Interval Configuration", fontWeight = FontWeight.Bold)
-
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Column(modifier = Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text("Work 1 (sec)", style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.primary)
-                    OutlinedTextField(value = t1Text, onValueChange = { t1Text = it; it.toIntOrNull()?.let(onTime1) },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        modifier = Modifier.fillMaxWidth(), singleLine = true,
-                        textStyle = androidx.compose.ui.text.TextStyle(textAlign = TextAlign.Center, fontSize = 20.sp, fontWeight = FontWeight.Bold))
-                }
-                Column(modifier = Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text("Work 2 (sec)", style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.secondary)
-                    OutlinedTextField(value = t2Text, onValueChange = { t2Text = it; it.toIntOrNull()?.let(onTime2) },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        modifier = Modifier.fillMaxWidth(), singleLine = true,
-                        textStyle = androidx.compose.ui.text.TextStyle(textAlign = TextAlign.Center, fontSize = 20.sp, fontWeight = FontWeight.Bold))
-                }
-            }
-            Text("→ Work 1 → 3s rest beep → Work 2 → 3s rest beep → repeat",
-                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-
-            OutlinedTextField(
-                value = rText,
-                onValueChange = { rText = it; onRepeats(it.toIntOrNull() ?: 0) },
-                label = { Text("Cycles (0 = run until stopped)") },
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                modifier = Modifier.fillMaxWidth(), singleLine = true
+    // Plain-language summary of what will happen.
+    val cycleSeconds = time1 + time2 + 2 * gap
+    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f))) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text("Your timer", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+            Text(
+                "Work ${time1}s → " + (if (gap > 0) "rest ${gap}s → " else "") +
+                    "Work ${time2}s" + (if (gap > 0) " → rest ${gap}s" else "") + " → repeat",
+                style = MaterialTheme.typography.bodyMedium
+            )
+            Text(
+                if (repeats == 0) "Runs until you press End"
+                else "$repeats ${if (repeats == 1) "cycle" else "cycles"} • about ${formatTime(cycleSeconds * repeats)} total",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
     }
 }
+
+/** A card with a title, a hint, and a [-] [number] [+] control. The number can also be typed. */
+@Composable
+private fun StepperCard(
+    title: String, subtitle: String, accent: Color,
+    value: Int, step: Int, min: Int, max: Int, unit: String,
+    onChange: (Int) -> Unit, zeroText: String? = null
+) {
+    var text by remember(value) { mutableStateOf(if (value == 0 && zeroText != null) "" else value.toString()) }
+
+    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column {
+                Text(title, fontWeight = FontWeight.Bold, color = accent, style = MaterialTheme.typography.titleSmall)
+                Text(subtitle, style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilledTonalIconButton(onClick = { onChange((value - step).coerceIn(min, max)) }, enabled = value > min) {
+                    Icon(Icons.Default.Remove, "Decrease")
+                }
+                OutlinedTextField(
+                    value = text,
+                    onValueChange = { raw ->
+                        val digits = raw.filter { it.isDigit() }.take(3)
+                        text = digits
+                        val n = digits.toIntOrNull()
+                        if (n != null) onChange(n.coerceIn(min, max))
+                        else if (digits.isEmpty() && min == 0) onChange(0)
+                    },
+                    placeholder = if (zeroText != null) ({ Text(zeroText, modifier = Modifier.fillMaxWidth(),
+                        textAlign = TextAlign.Center, fontSize = 28.sp) }) else null,
+                    suffix = if (unit.isNotEmpty()) ({ Text(unit) }) else null,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier.weight(1f), singleLine = true,
+                    textStyle = TextStyle(textAlign = TextAlign.Center, fontSize = 28.sp, fontWeight = FontWeight.Bold)
+                )
+                FilledTonalIconButton(onClick = { onChange((value + step).coerceIn(min, max)) }, enabled = value < max) {
+                    Icon(Icons.Default.Add, "Increase")
+                }
+            }
+        }
+    }
+}
+
+private fun presetLabel(s: Int): String =
+    if (s >= 60) "${s / 60}m${if (s % 60 > 0) "${s % 60}s" else ""}" else "${s}s"
 
 private fun formatTime(seconds: Int): String {
     val s = seconds.coerceAtLeast(0)
