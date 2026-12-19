@@ -38,7 +38,7 @@ fun WeightTrackerScreen(viewModel: WeightViewModel) {
     var showGoalDialog by remember { mutableStateOf(false) }
     var entryToDelete by remember { mutableStateOf<WeightEntry?>(null) }
 
-    val unit = profile?.weightUnit ?: "lbs"
+    val unit = "lbs"
     val goal = profile?.weightGoal ?: 0f
     val current = latestEntry?.weight ?: 0f
     val bmiValue = profile?.let { p -> latestEntry?.let { e -> p.bmi(e.weight) } }

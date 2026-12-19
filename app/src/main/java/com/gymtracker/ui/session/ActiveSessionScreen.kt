@@ -26,6 +26,21 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import android.Manifest
+import android.app.Activity
+import android.content.pm.PackageManager
+import android.os.Build
+import android.view.WindowManager
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.compose.ui.platform.LocalView
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import com.gymtracker.rest.RestTimerAlarm
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 
@@ -44,25 +59,66 @@ fun ActiveSessionScreen(
     var sessionNotes by remember { mutableStateOf("") }
     var alternativeFor by remember { mutableStateOf<SessionSet?>(null) }
 
-    // Rest timer state
-    var restVisible by remember { mutableStateOf(false) }
-    var restSecondsLeft by remember { mutableStateOf(45) }
-    var restRunning by remember { mutableStateOf(false) }
-    var restDefault by remember { mutableStateOf(45) }
+    val context = LocalContext.current
+    val view = LocalView.current
+    val lifecycleOwner = LocalLifecycleOwner.current
 
-    LaunchedEffect(restRunning) {
-        if (restRunning) {
-            while (restSecondsLeft > 0 && restRunning) {
-                delay(1000L)
-                restSecondsLeft = (restSecondsLeft - 1).coerceAtLeast(0)
-            }
-            if (restSecondsLeft == 0) {
+    // Keep the screen on for the whole workout so the rest timer and logging never get interrupted.
+    DisposableEffect(Unit) {
+        val window = (view.context as? Activity)?.window
+        window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        onDispose { window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
+    }
+
+    // Rest timer state. The countdown is driven by an end time (not a tick count), so it stays
+    // accurate if the app is backgrounded; rememberSaveable keeps it across screen rotation.
+    var restVisible by rememberSaveable { mutableStateOf(false) }
+    var restSecondsLeft by rememberSaveable { mutableStateOf(45) }
+    var restRunning by rememberSaveable { mutableStateOf(false) }
+    var restDefault by rememberSaveable { mutableStateOf(45) }
+    var restEndAt by rememberSaveable { mutableStateOf(0L) }
+    var askedNotificationPermission by rememberSaveable { mutableStateOf(false) }
+
+    val notificationPermission = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { /* the alert simply won't show if denied; the in-app beep still works */ }
+
+    LaunchedEffect(restRunning, restEndAt) {
+        while (restRunning) {
+            val remainingMs = restEndAt - System.currentTimeMillis()
+            if (remainingMs <= 0) {
+                restSecondsLeft = 0
                 restRunning = false
-                try {
-                    ToneGenerator(AudioManager.STREAM_ALARM, 90)
-                        .startTone(ToneGenerator.TONE_PROP_BEEP, 600)
-                } catch (_: Exception) {}
+                // Only beep if we reached zero while looking at the screen (not hours later).
+                if (-remainingMs < 2000) {
+                    try {
+                        val tone = ToneGenerator(AudioManager.STREAM_ALARM, 90)
+                        tone.startTone(ToneGenerator.TONE_PROP_BEEP, 600)
+                        delay(800)
+                        tone.release()
+                    } catch (_: Exception) {}
+                }
+                break
             }
+            restSecondsLeft = ((remainingMs + 999) / 1000).toInt()
+            delay(200)
+        }
+    }
+
+    // If the app goes to the background while resting, schedule an alert for when rest ends.
+    DisposableEffect(lifecycleOwner, restRunning, restEndAt) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_STOP ->
+                    if (restRunning && restEndAt > System.currentTimeMillis()) RestTimerAlarm.schedule(context, restEndAt)
+                Lifecycle.Event.ON_START -> RestTimerAlarm.cancel(context)
+                else -> {}
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            RestTimerAlarm.cancel(context)
         }
     }
 
@@ -148,11 +204,23 @@ fun ActiveSessionScreen(
                         restRunning = false
                     } else {
                         if (restSecondsLeft <= 0) restSecondsLeft = restDefault
+                        restEndAt = System.currentTimeMillis() + restSecondsLeft * 1000L
                         restRunning = true
+                        if (Build.VERSION.SDK_INT >= 33 && !askedNotificationPermission &&
+                            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS)
+                            != PackageManager.PERMISSION_GRANTED
+                        ) {
+                            askedNotificationPermission = true
+                            notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        }
                     }
                 },
                 onClose = { restRunning = false; restVisible = false },
-                onAdjust = { delta -> restSecondsLeft = (restSecondsLeft + delta).coerceIn(0, 999) }
+                onAdjust = { delta ->
+                    val newSeconds = (restSecondsLeft + delta).coerceIn(0, 999)
+                    restSecondsLeft = newSeconds
+                    if (restRunning) restEndAt = System.currentTimeMillis() + newSeconds * 1000L
+                }
             )
         }
       }

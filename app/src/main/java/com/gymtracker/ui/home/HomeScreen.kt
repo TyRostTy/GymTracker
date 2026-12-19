@@ -26,7 +26,8 @@ fun HomeScreen(
     onNavigateToPlans: () -> Unit,
     onNavigateToWeight: () -> Unit,
     onNavigateToSettings: () -> Unit = {},
-    onNavigateToAnalytics: () -> Unit = {}
+    onNavigateToAnalytics: () -> Unit = {},
+    onNavigateToHistory: () -> Unit = {}
 ) {
     val profile by viewModel.profile.collectAsStateWithLifecycle(initialValue = null)
     val latestWeight by viewModel.latestWeight.collectAsStateWithLifecycle(initialValue = null)
@@ -48,6 +49,9 @@ fun HomeScreen(
                     containerColor = MaterialTheme.colorScheme.background
                 ),
                 actions = {
+                    IconButton(onClick = onNavigateToHistory) {
+                        Icon(Icons.Default.History, "Workout history")
+                    }
                     IconButton(onClick = onNavigateToSettings) {
                         Icon(Icons.Default.Settings, "Settings")
                     }
@@ -90,14 +94,14 @@ fun HomeScreen(
                     StatCard(
                         modifier = Modifier.weight(1f),
                         label = "Current Weight",
-                        value = latestWeight?.let { "${it.weight} ${profile?.weightUnit ?: "lbs"}" } ?: "—",
+                        value = latestWeight?.let { "${it.weight} lbs" } ?: "—",
                         icon = Icons.Default.MonitorWeight,
                         onClick = onNavigateToWeight
                     )
                     StatCard(
                         modifier = Modifier.weight(1f),
                         label = "Weight Goal",
-                        value = profile?.weightGoal?.let { if (it > 0) "${it} ${profile?.weightUnit ?: "lbs"}" else "—" } ?: "—",
+                        value = profile?.weightGoal?.let { if (it > 0) "${it} lbs" else "—" } ?: "—",
                         icon = Icons.Default.Flag,
                         onClick = onNavigateToWeight
                     )
@@ -146,7 +150,7 @@ fun HomeScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text("Recent Workouts", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                        TextButton(onClick = onNavigateToPlans) { Text("See all") }
+                        TextButton(onClick = onNavigateToHistory) { Text("See all") }
                     }
                 }
                 items(recentSessions.take(3)) { session ->

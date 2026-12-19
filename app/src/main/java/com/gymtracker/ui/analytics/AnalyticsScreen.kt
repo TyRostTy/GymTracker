@@ -19,7 +19,9 @@ import androidx.lifecycle.viewModelScope
 import com.gymtracker.data.model.SessionSet
 import com.gymtracker.data.model.WeightEntry
 import com.gymtracker.data.model.WorkoutSession
+import com.gymtracker.data.repository.ExerciseRepository
 import com.gymtracker.data.repository.WeightRepository
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import com.gymtracker.data.repository.WorkoutRepository
 import com.gymtracker.ui.components.SimpleLineChart
 import kotlinx.coroutines.flow.*
@@ -39,26 +41,44 @@ data class AnalyticsData(
     val weightEntries: List<WeightEntry> = emptyList()
 )
 
+data class PersonalRecord(val exerciseName: String, val weight: Float, val reps: Int)
+
 class AnalyticsViewModel(
     private val workoutRepo: WorkoutRepository,
-    private val weightRepo: WeightRepository
+    private val weightRepo: WeightRepository,
+    private val exerciseRepo: ExerciseRepository
 ) : ViewModel() {
 
     val sessions = workoutRepo.allSessions
     val weightEntries = weightRepo.allEntries
 
-    // Muscle group volume: muscleGroup → total reps across completed sets
-    val muscleGroupVolume: Flow<Map<String, Int>> = workoutRepo.allSessions
-        .flatMapLatest { sessions ->
-            val completedSessions = sessions.filter { it.isCompleted }
-            if (completedSessions.isEmpty()) flowOf(emptyMap())
-            else flow {
-                val volumeMap = mutableMapOf<String, Int>()
-                // We don't have sets here directly; we'd need to query all sets
-                // For now use a simplified approach with exercise name parsing
-                emit(volumeMap)
+    // Completed sets per muscle group over the last 30 days, most-trained first.
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val muscleSets: Flow<List<Pair<String, Int>>> = workoutRepo.allSessions
+        .flatMapLatest {
+            val since = System.currentTimeMillis() - TimeUnit.DAYS.toMillis(30)
+            combine(workoutRepo.getCompletedSetsSince(since), exerciseRepo.allExercises) { sets, exercises ->
+                val muscles = exercises.associate { it.id to it.muscleGroups }
+                val counts = mutableMapOf<String, Int>()
+                sets.forEach { set ->
+                    muscles[set.exerciseId]?.split(",")?.map { it.trim() }?.filter { it.isNotEmpty() }
+                        ?.forEach { m -> counts[m] = (counts[m] ?: 0) + 1 }
+                }
+                counts.entries.sortedByDescending { it.value }.map { it.key to it.value }
             }
         }
+
+    // Heaviest completed set per exercise (ties go to more reps), top 5 by weight.
+    val personalRecords: Flow<List<PersonalRecord>> = workoutRepo.allCompletedSets.map { sets ->
+        sets.filter { it.weight > 0f }
+            .groupBy { it.exerciseName }
+            .map { (name, group) ->
+                val best = group.maxWithOrNull(compareBy({ it.weight }, { it.reps }))!!
+                PersonalRecord(name, best.weight, best.reps)
+            }
+            .sortedByDescending { it.weight }
+            .take(5)
+    }
 
     // Workouts per week for the last 12 weeks
     val weeklyFrequency: Flow<List<Pair<String, Int>>> = workoutRepo.allSessions.map { sessions ->
@@ -73,11 +93,6 @@ class AnalyticsViewModel(
         }
     }
 
-    // Top exercises by total volume (weight × reps)
-    val topExercises: Flow<List<Pair<String, Float>>> = workoutRepo.allSessions.map { sessions ->
-        emptyList() // placeholder - real impl needs cross-table query
-    }
-
     // Weight trend stats
     val weightStats: Flow<Triple<Float?, Float?, Float?>> = weightRepo.allEntries.map { entries ->
         if (entries.isEmpty()) Triple(null, null, null)
@@ -89,25 +104,12 @@ class AnalyticsViewModel(
         }
     }
 
-    // Strength trend: get PRs for common exercises
-    private val _exercisePRs = MutableStateFlow<List<Triple<String, Float, Int>>>(emptyList())
-    val exercisePRs: StateFlow<List<Triple<String, Float, Int>>> = _exercisePRs
-
-    init {
-        viewModelScope.launch {
-            workoutRepo.allSessions.collectLatest { sessions ->
-                // Aggregate PRs from all sessions (simplified)
-                _exercisePRs.value = emptyList()
-            }
-        }
-    }
-
     companion object {
-        fun factory(workoutRepo: WorkoutRepository, weightRepo: WeightRepository) =
+        fun factory(workoutRepo: WorkoutRepository, weightRepo: WeightRepository, exerciseRepo: ExerciseRepository) =
             object : ViewModelProvider.Factory {
                 @Suppress("UNCHECKED_CAST")
                 override fun <T : ViewModel> create(modelClass: Class<T>) =
-                    AnalyticsViewModel(workoutRepo, weightRepo) as T
+                    AnalyticsViewModel(workoutRepo, weightRepo, exerciseRepo) as T
             }
     }
 }
@@ -123,6 +125,8 @@ fun AnalyticsScreen(viewModel: AnalyticsViewModel) {
     val weightEntries by viewModel.weightEntries.collectAsStateWithLifecycle(initialValue = emptyList())
     val weeklyFreq by viewModel.weeklyFrequency.collectAsStateWithLifecycle(initialValue = emptyList())
     val weightStats by viewModel.weightStats.collectAsStateWithLifecycle(initialValue = Triple(null, null, null))
+    val muscleSets by viewModel.muscleSets.collectAsStateWithLifecycle(initialValue = emptyList())
+    val personalRecords by viewModel.personalRecords.collectAsStateWithLifecycle(initialValue = emptyList())
 
     val completedSessions = sessions.filter { it.isCompleted }
 
@@ -136,9 +140,6 @@ fun AnalyticsScreen(viewModel: AnalyticsViewModel) {
             .toFloat() / TimeUnit.DAYS.toMillis(7)
         if (span > 0) completedSessions.size / span else 0f
     } else 0f
-
-    // Muscle group frequency from session plan names (simplified heuristic)
-    val muscleData = deriveMuscleFrequency(completedSessions)
 
     // Weight projection
     val weightProjection = deriveWeightProjection(weightEntries)
@@ -180,7 +181,7 @@ fun AnalyticsScreen(viewModel: AnalyticsViewModel) {
             if (weightEntries.size >= 2) {
                 item {
                     SectionCard("Weight Journey") {
-                        val (latest, oldest, change) = weightStats
+                        val (latest, _, change) = weightStats
                         if (change != null && latest != null) {
                             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                                 MiniStat(Modifier.weight(1f), "Current", "$latest lbs")
@@ -228,6 +229,52 @@ fun AnalyticsScreen(viewModel: AnalyticsViewModel) {
                             Column {
                                 Text("$streak week streak", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                                 Text("Keep it up!", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Sets per muscle group (last 30 days)
+            if (muscleSets.isNotEmpty()) {
+                item {
+                    SectionCard("Sets per Muscle Group (30 days)") {
+                        val maxSets = muscleSets.maxOf { it.second }.coerceAtLeast(1)
+                        muscleSets.take(10).forEach { (muscle, count) ->
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(muscle, style = MaterialTheme.typography.bodySmall,
+                                    modifier = Modifier.width(96.dp), maxLines = 1)
+                                Box(modifier = Modifier.weight(1f).height(10.dp)) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth(count.toFloat() / maxSets)
+                                            .fillMaxHeight()
+                                            .background(
+                                                MaterialTheme.colorScheme.primary,
+                                                androidx.compose.foundation.shape.RoundedCornerShape(5.dp)
+                                            )
+                                    )
+                                }
+                                Text("$count", style = MaterialTheme.typography.labelMedium,
+                                    modifier = Modifier.width(36.dp),
+                                    textAlign = androidx.compose.ui.text.style.TextAlign.End)
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Personal records
+            if (personalRecords.isNotEmpty()) {
+                item {
+                    SectionCard("Personal Records") {
+                        personalRecords.forEach { pr ->
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text(pr.exerciseName, style = MaterialTheme.typography.bodyMedium,
+                                    modifier = Modifier.weight(1f), maxLines = 1)
+                                Text("${pr.weight} lbs x ${pr.reps}", fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    style = MaterialTheme.typography.bodyMedium)
                             }
                         }
                     }
@@ -345,7 +392,7 @@ private fun WeeklyBarChart(data: List<Pair<String, Int>>) {
         }
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             data.forEach { (label, _) ->
-                Text(label.takeLast(4), modifier = Modifier.weight(1f),
+                Text(label, modifier = Modifier.weight(1f),
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = androidx.compose.ui.text.style.TextAlign.Center,
@@ -354,8 +401,6 @@ private fun WeeklyBarChart(data: List<Pair<String, Int>>) {
         }
     }
 }
-
-private fun deriveMuscleFrequency(sessions: List<WorkoutSession>): Map<String, Int> = emptyMap()
 
 private fun deriveWeightProjection(entries: List<WeightEntry>): Pair<Int, Float>? {
     if (entries.size < 3) return null

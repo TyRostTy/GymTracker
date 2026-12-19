@@ -65,7 +65,7 @@ fun GymTrackerNavGraph() {
     val currentDest = navBackStackEntry?.destination
     val showBottomBar = bottomNavItems.any { it.route == currentDest?.route }
 
-    val workoutVm: WorkoutViewModel = viewModel(factory = WorkoutViewModel.factory(app.workoutRepository, app.exerciseRepository))
+    val workoutVm: WorkoutViewModel = viewModel(factory = WorkoutViewModel.factory(app.workoutRepository, app.exerciseRepository, app.equipmentRepository))
     val sessionVm: SessionViewModel = viewModel(factory = SessionViewModel.factory(app.workoutRepository))
 
     Scaffold(
@@ -105,7 +105,8 @@ fun GymTrackerNavGraph() {
                     onNavigateToPlans = { navController.navigate(Screen.Plans.route) },
                     onNavigateToWeight = { navController.navigate(Screen.Weight.route) },
                     onNavigateToSettings = { navController.navigate(Screen.Settings.route) },
-                    onNavigateToAnalytics = { navController.navigate(Screen.Analytics.route) }
+                    onNavigateToAnalytics = { navController.navigate(Screen.Analytics.route) },
+                    onNavigateToHistory = { navController.navigate(Screen.Sessions.route) }
                 )
             }
 
@@ -170,7 +171,8 @@ fun GymTrackerNavGraph() {
                 SessionHistoryScreen(
                     viewModel = sessionVm,
                     onNavigateToActive = { id -> navController.navigate(Screen.ActiveSession.createRoute(id)) },
-                    onNavigateToProgress = { navController.navigate(Screen.ProgressList.route) }
+                    onNavigateToProgress = { navController.navigate(Screen.ProgressList.route) },
+                    onBack = { navController.popBackStack() }
                 )
             }
             composable(
@@ -213,7 +215,7 @@ fun GymTrackerNavGraph() {
 
             // Analytics
             composable(Screen.Analytics.route) {
-                val vm: AnalyticsViewModel = viewModel(factory = AnalyticsViewModel.factory(app.workoutRepository, app.weightRepository))
+                val vm: AnalyticsViewModel = viewModel(factory = AnalyticsViewModel.factory(app.workoutRepository, app.weightRepository, app.exerciseRepository))
                 AnalyticsScreen(viewModel = vm)
             }
 

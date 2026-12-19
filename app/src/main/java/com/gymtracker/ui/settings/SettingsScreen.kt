@@ -69,16 +69,6 @@ fun SettingsScreen(
                 subtitle = "Name displayed on home screen",
                 onClick = { showEditProfile = true }
             )
-            SettingsItem(
-                icon = Icons.Default.MonitorWeight,
-                title = "Weight Unit: ${profile?.weightUnit ?: "lbs"}",
-                subtitle = "Tap to change between lbs and kg",
-                onClick = {
-                    profile?.let { p ->
-                        viewModel.save(p.copy(weightUnit = if (p.weightUnit == "lbs") "kg" else "lbs"))
-                    }
-                }
-            )
 
             HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp), color = MaterialTheme.colorScheme.surfaceVariant)
             SectionHeader("Gym Setup")

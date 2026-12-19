@@ -23,7 +23,8 @@ import java.util.concurrent.TimeUnit
 fun SessionHistoryScreen(
     viewModel: SessionViewModel,
     onNavigateToActive: (Long) -> Unit,
-    onNavigateToProgress: () -> Unit = {}
+    onNavigateToProgress: () -> Unit = {},
+    onBack: () -> Unit = {}
 ) {
     val sessions by viewModel.allSessions.collectAsStateWithLifecycle(initialValue = emptyList())
     var sessionToDelete by remember { mutableStateOf<WorkoutSession?>(null) }
@@ -32,6 +33,7 @@ fun SessionHistoryScreen(
         topBar = {
             TopAppBar(
                 title = { Text("Workout History", fontWeight = FontWeight.Bold) },
+                navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.Default.ArrowBack, "Back") } },
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
                 actions = {
                     IconButton(onClick = onNavigateToProgress) {

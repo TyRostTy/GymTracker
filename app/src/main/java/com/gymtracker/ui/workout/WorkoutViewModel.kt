@@ -9,7 +9,8 @@ import kotlinx.coroutines.launch
 
 class WorkoutViewModel(
     private val workoutRepo: WorkoutRepository,
-    private val exerciseRepo: ExerciseRepository
+    private val exerciseRepo: ExerciseRepository,
+    private val equipmentRepo: EquipmentRepository
 ) : ViewModel() {
     val plans = workoutRepo.allPlans
     val allExercises = exerciseRepo.allExercises
@@ -73,8 +74,14 @@ class WorkoutViewModel(
         val all = exerciseRepo.allExercises.first()
         val primaryMuscles = exercise.muscleGroups.split(",").map { it.trim().lowercase() }
 
+        // Only suggest gear the user owns (bodyweight is always allowed). If no equipment
+        // has been added in Settings, don't filter at all.
+        val owned = equipmentRepo.allEquipment.first().map { it.category }.toSet()
+        val usableTypes = if (owned.isEmpty()) null else owned + EquipmentType.BODYWEIGHT
+
         return all
             .filter { it.id != exercise.id }
+            .filter { usableTypes == null || it.equipmentType in usableTypes }
             .map { candidate ->
                 val candidateMuscles = candidate.muscleGroups.split(",").map { it.trim().lowercase() }
                 val muscleOverlap = primaryMuscles.count { it in candidateMuscles }
@@ -132,11 +139,15 @@ class WorkoutViewModel(
     }
 
     companion object {
-        fun factory(workoutRepo: WorkoutRepository, exerciseRepo: ExerciseRepository) =
+        fun factory(
+            workoutRepo: WorkoutRepository,
+            exerciseRepo: ExerciseRepository,
+            equipmentRepo: EquipmentRepository
+        ) =
             object : ViewModelProvider.Factory {
                 @Suppress("UNCHECKED_CAST")
                 override fun <T : ViewModel> create(modelClass: Class<T>) =
-                    WorkoutViewModel(workoutRepo, exerciseRepo) as T
+                    WorkoutViewModel(workoutRepo, exerciseRepo, equipmentRepo) as T
             }
     }
 }

@@ -48,6 +48,8 @@ class WorkoutRepository(
     fun getExercisesForPlan(planId: Long): Flow<List<PlanExercise>> = planDao.getExercisesForPlan(planId)
     fun getSetsForSession(sessionId: Long): Flow<List<SessionSet>> = sessionDao.getSetsForSession(sessionId)
     fun getSetsForExercise(exerciseId: Long): Flow<List<SessionSet>> = sessionDao.getSetsForExercise(exerciseId)
+    fun getCompletedSetsSince(since: Long): Flow<List<SessionSet>> = sessionDao.getCompletedSetsSince(since)
+    val allCompletedSets: Flow<List<SessionSet>> = sessionDao.getAllCompletedSets()
     fun getRecentSessions(limit: Int = 10): Flow<List<WorkoutSession>> = sessionDao.getRecentSessions(limit)
 
     suspend fun getPlanById(id: Long) = planDao.getPlanById(id)
