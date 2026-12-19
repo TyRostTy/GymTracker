@@ -36,9 +36,15 @@ if (-not (Test-Path $apk)) { throw "Release APK not found at $apk" }
 $named = "app\build\outputs\apk\release\GymTracker-$Version.apk"
 Copy-Item $apk $named -Force
 
-git add -A
-git commit -m "Release v$Version"
-git tag "v$Version"
-git push origin HEAD --tags
-gh release create "v$Version" $named --title "GymTracker $Version" --notes $Notes
+# Native tools like git write harmless warnings to stderr; don't let PowerShell treat those as fatal.
+$ErrorActionPreference = "Continue"
+function Run-Step($label, [scriptblock]$cmd) {
+    & $cmd
+    if ($LASTEXITCODE -ne 0) { throw "$label failed." }
+}
+Run-Step "git add" { git add -A }
+Run-Step "git commit" { git commit -m "Release v$Version" }
+Run-Step "git tag" { git tag "v$Version" }
+Run-Step "git push" { git push origin HEAD --tags }
+Run-Step "gh release" { gh release create "v$Version" $named --title "GymTracker $Version" --notes $Notes }
 Write-Host "Done. Open GymTracker on your phone: Settings > Check for updates."
