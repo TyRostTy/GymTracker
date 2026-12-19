@@ -3,6 +3,7 @@ package com.gymtracker.ui.workout
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
@@ -77,9 +78,13 @@ fun PlanDetailScreen(
                         Spacer(Modifier.height(8.dp))
                     }
                 }
-                items(exercises, key = { it.id }) { pe ->
+                itemsIndexed(exercises, key = { _, pe -> pe.id }) { index, pe ->
                     ExerciseRow(
                         planExercise = pe,
+                        canMoveUp = index > 0,
+                        canMoveDown = index < exercises.size - 1,
+                        onMoveUp = { viewModel.movePlanExercise(planId, pe.id, -1) },
+                        onMoveDown = { viewModel.movePlanExercise(planId, pe.id, +1) },
                         onEdit = { exerciseToEdit = pe },
                         onSwap = { exerciseToSwap = pe },
                         onDelete = { exerciseToDelete = pe }
@@ -150,15 +155,28 @@ fun PlanDetailScreen(
 }
 
 @Composable
-private fun ExerciseRow(planExercise: PlanExercise, onEdit: () -> Unit, onSwap: () -> Unit, onDelete: () -> Unit) {
+private fun ExerciseRow(
+    planExercise: PlanExercise,
+    canMoveUp: Boolean, canMoveDown: Boolean,
+    onMoveUp: () -> Unit, onMoveDown: () -> Unit,
+    onEdit: () -> Unit, onSwap: () -> Unit, onDelete: () -> Unit
+) {
     Card(
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
     ) {
         Row(
-            modifier = Modifier.padding(12.dp).fillMaxWidth(),
+            modifier = Modifier.padding(start = 4.dp, top = 12.dp, end = 12.dp, bottom = 12.dp).fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
+            Column {
+                IconButton(onClick = onMoveUp, enabled = canMoveUp, modifier = Modifier.size(32.dp)) {
+                    Icon(Icons.Default.KeyboardArrowUp, "Move up", modifier = Modifier.size(22.dp))
+                }
+                IconButton(onClick = onMoveDown, enabled = canMoveDown, modifier = Modifier.size(32.dp)) {
+                    Icon(Icons.Default.KeyboardArrowDown, "Move down", modifier = Modifier.size(22.dp))
+                }
+            }
             Column(modifier = Modifier.weight(1f)) {
                 Text(planExercise.exerciseName, fontWeight = FontWeight.Medium)
                 Text(

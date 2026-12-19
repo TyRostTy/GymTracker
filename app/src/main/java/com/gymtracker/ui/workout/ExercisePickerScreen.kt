@@ -123,7 +123,7 @@ fun ExercisePickerScreen(
         AddExerciseToPlanDialog(exercise = exercise,
             onDismiss = { selectedExercise = null },
             onAdd = { sets, reps, weight, rest ->
-                viewModel.addExerciseToPlan(planId, exercise, sets, reps, weight, rest, exercises.size)
+                viewModel.addExerciseToPlan(planId, exercise, sets, reps, weight, rest)
                 selectedExercise = null
             })
     }

@@ -47,6 +47,23 @@ class SessionViewModel(private val repo: WorkoutRepository) : ViewModel() {
 
     fun deleteSession(session: WorkoutSession) = viewModelScope.launch { repo.deleteSession(session) }
 
+    suspend fun isSessionCompleted(sessionId: Long): Boolean =
+        repo.getSessionById(sessionId)?.isCompleted == true
+
+    /** What you did last time for this exercise, e.g. "135 x 8, 135 x 8, 130 x 7". Null if never done. */
+    suspend fun getLastPerformance(exerciseId: Long, currentSessionId: Long): String? {
+        val previous = repo.getSetsForExercise(exerciseId).first()
+            .filter { it.isCompleted && it.sessionId != currentSessionId }
+        if (previous.isEmpty()) return null
+        val lastSessionId = previous.maxByOrNull { it.timestamp }!!.sessionId
+        return previous.filter { it.sessionId == lastSessionId }
+            .sortedBy { it.setNumber }
+            .joinToString(", ") { s ->
+                val w = if (s.weight % 1f == 0f) s.weight.toInt().toString() else s.weight.toString()
+                if (s.weight > 0f) "$w x ${s.reps}" else "${s.reps} reps"
+            }
+    }
+
     /** Returns a weight/rep suggestion based on the last completed session for this exercise. */
     suspend fun getSuggestedWeight(exerciseId: Long): SuggestedSet? {
         val previousSets = repo.getSetsForExercise(exerciseId).first()

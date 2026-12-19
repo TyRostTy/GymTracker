@@ -40,8 +40,10 @@ class WorkoutViewModel(
 
     fun deletePlan(plan: WorkoutPlan) = viewModelScope.launch { workoutRepo.deletePlan(plan) }
 
-    fun addExerciseToPlan(planId: Long, exercise: Exercise, sets: Int, reps: String, weight: Float, rest: Int, order: Int) {
+    fun addExerciseToPlan(planId: Long, exercise: Exercise, sets: Int, reps: String, weight: Float, rest: Int) {
         viewModelScope.launch {
+            // Always append to the end of the plan.
+            val order = (workoutRepo.getExercisesForPlanSync(planId).maxOfOrNull { it.orderIndex } ?: -1) + 1
             workoutRepo.insertPlanExercise(
                 PlanExercise(
                     planId = planId,
@@ -54,6 +56,21 @@ class WorkoutViewModel(
                     orderIndex = order
                 )
             )
+        }
+    }
+
+    /** Moves an exercise up (-1) or down (+1) within its plan, renumbering the whole plan cleanly. */
+    fun movePlanExercise(planId: Long, exerciseRowId: Long, direction: Int) {
+        viewModelScope.launch {
+            val ordered = workoutRepo.getExercisesForPlanSync(planId).toMutableList()
+            val from = ordered.indexOfFirst { it.id == exerciseRowId }
+            val to = from + direction
+            if (from < 0 || to !in ordered.indices) return@launch
+            val moved = ordered.removeAt(from)
+            ordered.add(to, moved)
+            ordered.forEachIndexed { index, pe ->
+                if (pe.orderIndex != index) workoutRepo.updatePlanExercise(pe.copy(orderIndex = index))
+            }
         }
     }
 

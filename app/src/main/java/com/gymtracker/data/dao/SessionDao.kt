@@ -37,10 +37,10 @@ interface SessionDao {
     @Query("SELECT * FROM session_sets WHERE isCompleted = 1")
     fun getAllCompletedSets(): Flow<List<SessionSet>>
 
-    @Query("SELECT * FROM session_sets WHERE sessionId = :sessionId ORDER BY exerciseName, setNumber")
+    @Query("SELECT * FROM session_sets WHERE sessionId = :sessionId ORDER BY id")
     fun getSetsForSession(sessionId: Long): Flow<List<SessionSet>>
 
-    @Query("SELECT * FROM session_sets WHERE sessionId = :sessionId ORDER BY exerciseName, setNumber")
+    @Query("SELECT * FROM session_sets WHERE sessionId = :sessionId ORDER BY id")
     suspend fun getSetsForSessionSync(sessionId: Long): List<SessionSet>
 
     @Query("SELECT * FROM session_sets WHERE exerciseId = :exerciseId ORDER BY timestamp DESC")

@@ -22,10 +22,10 @@ interface WorkoutPlanDao {
     @Delete
     suspend fun deletePlan(plan: WorkoutPlan)
 
-    @Query("SELECT * FROM plan_exercises WHERE planId = :planId ORDER BY orderIndex")
+    @Query("SELECT * FROM plan_exercises WHERE planId = :planId ORDER BY orderIndex, id")
     fun getExercisesForPlan(planId: Long): Flow<List<PlanExercise>>
 
-    @Query("SELECT * FROM plan_exercises WHERE planId = :planId ORDER BY orderIndex")
+    @Query("SELECT * FROM plan_exercises WHERE planId = :planId ORDER BY orderIndex, id")
     suspend fun getExercisesForPlanSync(planId: Long): List<PlanExercise>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)

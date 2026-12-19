@@ -185,7 +185,8 @@ fun GymTrackerNavGraph() {
                     viewModel = sessionVm,
                     workoutVm = workoutVm,
                     onBack = { navController.navigate(Screen.Home.route) { popUpTo(Screen.Home.route) { inclusive = true } } },
-                    onAddExercise = { navController.navigate("session_picker/$sessionId") }
+                    onAddExercise = { navController.navigate("session_picker/$sessionId") },
+                    onBackToHistory = { navController.popBackStack() }
                 )
             }
             composable(

@@ -12,12 +12,16 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 
+/** Bump this together with a new Migration whenever the schema changes. */
+const val DATABASE_VERSION = 5
+const val DATABASE_FILE_NAME = "gymtracker.db"
+
 @Database(
     entities = [
         Equipment::class, Exercise::class, WorkoutPlan::class, PlanExercise::class,
         WorkoutSession::class, SessionSet::class, WeightEntry::class, UserProfile::class
     ],
-    version = 5,
+    version = DATABASE_VERSION,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -107,7 +111,7 @@ abstract class AppDatabase : RoomDatabase() {
 
         fun getDatabase(context: Context): AppDatabase {
             return INSTANCE ?: synchronized(this) {
-                Room.databaseBuilder(context, AppDatabase::class.java, "gymtracker.db")
+                Room.databaseBuilder(context, AppDatabase::class.java, DATABASE_FILE_NAME)
                     .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
                     .addCallback(object : Callback() {
                         override fun onCreate(db: SupportSQLiteDatabase) {

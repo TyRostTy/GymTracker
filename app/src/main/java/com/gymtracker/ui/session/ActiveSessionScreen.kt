@@ -51,11 +51,17 @@ fun ActiveSessionScreen(
     viewModel: SessionViewModel,
     workoutVm: WorkoutViewModel,
     onBack: () -> Unit,
-    onAddExercise: () -> Unit
+    onAddExercise: () -> Unit,
+    onBackToHistory: () -> Unit = onBack
 ) {
     val sets by viewModel.getSetsForSession(sessionId).collectAsStateWithLifecycle(initialValue = emptyList())
     var showComplete by remember { mutableStateOf(false) }
     var showAbandon by remember { mutableStateOf(false) }
+    var showDeleteWorkout by remember { mutableStateOf(false) }
+
+    // A finished workout opened from History is edited, not "resumed": no abandon, no re-finish.
+    var isEditingPast by remember { mutableStateOf(false) }
+    LaunchedEffect(sessionId) { isEditingPast = viewModel.isSessionCompleted(sessionId) }
     var sessionNotes by remember { mutableStateOf("") }
     var alternativeFor by remember { mutableStateOf<SessionSet?>(null) }
 
@@ -127,14 +133,27 @@ fun ActiveSessionScreen(
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("Active Workout", fontWeight = FontWeight.Bold) },
+                title = { Text(if (isEditingPast) "Edit Workout" else "Active Workout", fontWeight = FontWeight.Bold) },
                 navigationIcon = {
-                    IconButton(onClick = { showAbandon = true }) { Icon(Icons.Default.Close, "Abandon") }
+                    if (isEditingPast) {
+                        IconButton(onClick = onBackToHistory) { Icon(Icons.Default.ArrowBack, "Back") }
+                    } else {
+                        IconButton(onClick = { showAbandon = true }) { Icon(Icons.Default.Close, "Abandon") }
+                    }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
                 actions = {
-                    TextButton(onClick = { showComplete = true }) {
-                        Text("Finish", color = MaterialTheme.colorScheme.primary)
+                    if (isEditingPast) {
+                        IconButton(onClick = { showDeleteWorkout = true }) {
+                            Icon(Icons.Default.Delete, "Delete workout", tint = MaterialTheme.colorScheme.error)
+                        }
+                        TextButton(onClick = onBackToHistory) {
+                            Text("Done", color = MaterialTheme.colorScheme.primary)
+                        }
+                    } else {
+                        TextButton(onClick = { showComplete = true }) {
+                            Text("Finish", color = MaterialTheme.colorScheme.primary)
+                        }
                     }
                 }
             )
@@ -163,7 +182,8 @@ fun ActiveSessionScreen(
                         ExerciseSetGroup(
                             exerciseId = exerciseId,
                             exerciseName = exerciseName,
-                            sets = exerciseSets,
+                            sets = exerciseSets.sortedBy { it.setNumber },
+                            sessionId = sessionId,
                             sessionViewModel = viewModel,
                             onSetUpdate = { viewModel.updateSet(it) },
                             onAddSet = {
@@ -174,8 +194,11 @@ fun ActiveSessionScreen(
                             onSuggestAlternative = { set -> alternativeFor = set },
                             onSetCompleted = {
                                 // Show the rest timer ready to go; the user starts it manually.
-                                restVisible = true
-                                if (!restRunning) restSecondsLeft = restDefault
+                                // (Not when correcting a finished workout from history.)
+                                if (!isEditingPast) {
+                                    restVisible = true
+                                    if (!restRunning) restSecondsLeft = restDefault
+                                }
                             }
                         )
                     }
@@ -267,10 +290,9 @@ fun ActiveSessionScreen(
                                     }
                                 },
                                 modifier = Modifier.clickable {
-                                    val currentSets = sets.filter { it.exerciseId == refSet.exerciseId }
-                                    currentSets.forEach { s ->
-                                        viewModel.addSetToSession(sessionId, alt.id, alt.name, s.setNumber, s.weight, s.reps)
-                                        viewModel.deleteSet(s)
+                                    // Swap in place so the exercise keeps its position in the workout.
+                                    sets.filter { it.exerciseId == refSet.exerciseId }.forEach { s ->
+                                        viewModel.updateSet(s.copy(exerciseId = alt.id, exerciseName = alt.name))
                                     }
                                     alternativeFor = null
                                 }
@@ -304,6 +326,21 @@ fun ActiveSessionScreen(
         )
     }
 
+    if (showDeleteWorkout) {
+        AlertDialog(
+            onDismissRequest = { showDeleteWorkout = false },
+            title = { Text("Delete workout") },
+            text = { Text("Permanently delete this workout and all its sets from your history? This can't be undone.") },
+            confirmButton = {
+                TextButton(
+                    onClick = { showDeleteWorkout = false; viewModel.abandonSession(sessionId, onBackToHistory) },
+                    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)
+                ) { Text("Delete") }
+            },
+            dismissButton = { TextButton(onClick = { showDeleteWorkout = false }) { Text("Cancel") } }
+        )
+    }
+
     if (showAbandon) {
         AlertDialog(
             onDismissRequest = { showAbandon = false },
@@ -330,11 +367,14 @@ private fun ExerciseSetGroup(
     onAddSet: () -> Unit,
     onDeleteSet: (SessionSet) -> Unit,
     onSuggestAlternative: (SessionSet) -> Unit,
-    onSetCompleted: () -> Unit
+    onSetCompleted: () -> Unit,
+    sessionId: Long
 ) {
     var suggestion by remember { mutableStateOf<SuggestedSet?>(null) }
+    var lastTime by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(exerciseId) {
         suggestion = sessionViewModel.getSuggestedWeight(exerciseId)
+        lastTime = sessionViewModel.getLastPerformance(exerciseId, sessionId)
     }
 
     Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
@@ -353,6 +393,12 @@ private fun ExerciseSetGroup(
                         Text("+ Set", style = MaterialTheme.typography.labelMedium)
                     }
                 }
+            }
+
+            lastTime?.let { text ->
+                Text("Last time: $text", style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Spacer(Modifier.height(4.dp))
             }
 
             suggestion?.let { s ->
@@ -482,7 +528,11 @@ private fun SetRow(set: SessionSet, onUpdate: (SessionSet) -> Unit, onDelete: ()
             color = if (set.isCompleted) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
             fontWeight = if (set.isCompleted) FontWeight.Bold else FontWeight.Normal,
             style = MaterialTheme.typography.bodyMedium)
-        OutlinedTextField(value = weight, onValueChange = { weight = it },
+        OutlinedTextField(value = weight, onValueChange = {
+                weight = it
+                // Save as you type so nothing is lost if you leave without tapping the stopwatch.
+                onUpdate(set.copy(weight = it.toFloatOrNull() ?: 0f, reps = reps.toIntOrNull() ?: 0))
+            },
             modifier = Modifier.weight(1f).padding(end = 4.dp),
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
             placeholder = { Text("0", style = MaterialTheme.typography.bodySmall) },
@@ -496,7 +546,10 @@ private fun SetRow(set: SessionSet, onUpdate: (SessionSet) -> Unit, onDelete: ()
                 Icon(Icons.Default.Remove, "Minus 1 rep", modifier = Modifier.size(16.dp),
                     tint = MaterialTheme.colorScheme.primary)
             }
-            OutlinedTextField(value = reps, onValueChange = { reps = it },
+            OutlinedTextField(value = reps, onValueChange = {
+                    reps = it
+                    onUpdate(set.copy(weight = weight.toFloatOrNull() ?: 0f, reps = it.toIntOrNull() ?: 0))
+                },
                 modifier = Modifier.weight(1f),
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                 placeholder = { Text("0", style = MaterialTheme.typography.bodySmall) },
