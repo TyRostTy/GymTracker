@@ -47,7 +47,7 @@ data class BottomNavItem(
     val icon: androidx.compose.ui.graphics.vector.ImageVector
 )
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 fun GymTrackerNavGraph() {
     val navController = rememberNavController()
@@ -94,7 +94,8 @@ fun GymTrackerNavGraph() {
         NavHost(
             navController = navController,
             startDestination = Screen.Home.route,
-            modifier = Modifier.padding(innerPadding)
+            // consumeWindowInsets stops each screen adding the status bar space a second time.
+            modifier = Modifier.padding(innerPadding).consumeWindowInsets(innerPadding)
         ) {
             // Home
             composable(Screen.Home.route) {
