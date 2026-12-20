@@ -38,7 +38,7 @@ import kotlinx.coroutines.launch
 // ─────────────────────────────────────────────────────────────────────────────
 
 enum class TimerMode(val title: String) { SET("Set Timer"), CONTINUOUS("Interval Timer") }
-enum class TimerPhase { IDLE, RUNNING, BEEPING, PAUSED, FINISHED }
+enum class TimerPhase { IDLE, PREPARING, RUNNING, BEEPING, PAUSED, FINISHED }
 
 class TimerViewModel(application: Application) : AndroidViewModel(application) {
 
@@ -69,6 +69,9 @@ class TimerViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _beepCountdown = MutableStateFlow(_gapSeconds.value)
     val beepCountdown: StateFlow<Int> = _beepCountdown
+
+    private val _startCountdown = MutableStateFlow(START_COUNTDOWN_SECONDS)
+    val startCountdown: StateFlow<Int> = _startCountdown
 
     private val _currentRepeat = MutableStateFlow(0)
     val currentRepeat: StateFlow<Int> = _currentRepeat
@@ -122,10 +125,20 @@ class TimerViewModel(application: Application) : AndroidViewModel(application) {
     }
     fun setRepeatCount(n: Int) { _repeatCount.value = n.coerceIn(0, 999); prefs.edit().putInt("repeats", _repeatCount.value).apply() }
 
-    fun start() {
-        if (_phase.value == TimerPhase.RUNNING) return
-        _phase.value = TimerPhase.RUNNING
+    /** [withCountdown] gives a 3-second "get ready" first; used by Start, not by Resume. */
+    fun start(withCountdown: Boolean = false) {
+        if (_phase.value == TimerPhase.RUNNING || _phase.value == TimerPhase.PREPARING) return
+        _phase.value = if (withCountdown) TimerPhase.PREPARING else TimerPhase.RUNNING
         timerJob = viewModelScope.launch {
+            if (withCountdown) {
+                for (i in START_COUNTDOWN_SECONDS downTo 1) {
+                    _startCountdown.value = i
+                    triggerBeep()
+                    delay(1000)
+                }
+                _phase.value = TimerPhase.RUNNING
+                triggerBeep() // "go"
+            }
             if (_mode.value == TimerMode.SET) runSetTimer()
             else runContinuousTimer()
         }
@@ -232,6 +245,7 @@ class TimerViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     companion object {
+        const val START_COUNTDOWN_SECONDS = 3
         const val DEFAULT_GAP_SECONDS = 5
         const val MAX_GAP_SECONDS = 60
         const val MAX_INTERVALS = 6   // the default one plus up to five more
@@ -255,6 +269,7 @@ fun TimerScreen(viewModel: TimerViewModel) {
     val currentRepeat by viewModel.currentRepeat.collectAsState()
     val currentIndex by viewModel.currentIndex.collectAsState()
     val beepCountdown by viewModel.beepCountdown.collectAsState()
+    val startCountdown by viewModel.startCountdown.collectAsState()
     val shouldBeep by viewModel.shouldBeep.collectAsState()
 
     val isSetup = phase == TimerPhase.IDLE || phase == TimerPhase.FINISHED
@@ -263,7 +278,7 @@ fun TimerScreen(viewModel: TimerViewModel) {
     val view = LocalView.current
     DisposableEffect(phase) {
         val window = (view.context as? android.app.Activity)?.window
-        if (phase == TimerPhase.RUNNING || phase == TimerPhase.BEEPING) {
+        if (phase == TimerPhase.PREPARING || phase == TimerPhase.RUNNING || phase == TimerPhase.BEEPING) {
             window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         } else {
             window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -272,15 +287,13 @@ fun TimerScreen(viewModel: TimerViewModel) {
     }
 
     // Beep sound
+    // One tone player for the whole screen, released when you leave it.
+    val tone = remember {
+        try { ToneGenerator(AudioManager.STREAM_ALARM, 90) } catch (_: Exception) { null }
+    }
+    DisposableEffect(Unit) { onDispose { tone?.release() } }
     LaunchedEffect(shouldBeep) {
-        if (shouldBeep) {
-            try {
-                val tg = ToneGenerator(AudioManager.STREAM_ALARM, 90)
-                tg.startTone(ToneGenerator.TONE_PROP_BEEP, 400)
-                delay(600)
-                tg.release()
-            } catch (_: Exception) {}
-        }
+        if (shouldBeep) tone?.startTone(ToneGenerator.TONE_PROP_BEEP, 400)
     }
 
     val bgColor by animateColorAsState(
@@ -341,7 +354,7 @@ fun TimerScreen(viewModel: TimerViewModel) {
                 }
 
                 Button(
-                    onClick = { viewModel.reset(); viewModel.start() },
+                    onClick = { viewModel.reset(); viewModel.start(withCountdown = true) },
                     modifier = Modifier.fillMaxWidth().padding(16.dp).height(56.dp)
                 ) {
                     Icon(Icons.Default.PlayArrow, null)
@@ -349,6 +362,23 @@ fun TimerScreen(viewModel: TimerViewModel) {
                     Text(if (phase == TimerPhase.FINISHED) "Run Again" else "Start",
                         style = MaterialTheme.typography.titleMedium)
                 }
+            } else if (phase == TimerPhase.PREPARING) {
+                // ── 3-second get-ready countdown ──
+                Column(
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center
+                ) {
+                    Text("GET READY", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.primary)
+                    Spacer(Modifier.height(16.dp))
+                    Text("$startCountdown", fontSize = 160.sp, fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onBackground)
+                }
+                OutlinedButton(
+                    onClick = viewModel::reset,
+                    modifier = Modifier.fillMaxWidth().padding(16.dp).height(56.dp)
+                ) { Text("Cancel") }
             } else {
                 // ── Running / paused: big countdown ──
                 val resting = phase == TimerPhase.BEEPING && mode == TimerMode.CONTINUOUS
