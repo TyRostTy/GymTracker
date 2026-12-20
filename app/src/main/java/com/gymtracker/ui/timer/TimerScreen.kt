@@ -52,12 +52,11 @@ class TimerViewModel(application: Application) : AndroidViewModel(application) {
     val setDuration: StateFlow<Int> = _setDuration
 
     // CONTINUOUS mode
-    private val _time1 = MutableStateFlow(prefs.getInt("time1", 45))
-    private val _time2 = MutableStateFlow(prefs.getInt("time2", 60))
+    // The list of work intervals (seconds). Always at least one, at most MAX_INTERVALS.
+    private val _intervals = MutableStateFlow(loadIntervals())
+    val intervals: StateFlow<List<Int>> = _intervals
     private val _gapSeconds = MutableStateFlow(prefs.getInt("gap", DEFAULT_GAP_SECONDS))
     private val _repeatCount = MutableStateFlow(prefs.getInt("repeats", 0))      // 0 = infinite
-    val time1: StateFlow<Int> = _time1
-    val time2: StateFlow<Int> = _time2
     val gapSeconds: StateFlow<Int> = _gapSeconds
     val repeatCount: StateFlow<Int> = _repeatCount
 
@@ -74,8 +73,8 @@ class TimerViewModel(application: Application) : AndroidViewModel(application) {
     private val _currentRepeat = MutableStateFlow(0)
     val currentRepeat: StateFlow<Int> = _currentRepeat
 
-    private val _isTimeOneActive = MutableStateFlow(true)
-    val isTimeOneActive: StateFlow<Boolean> = _isTimeOneActive
+    private val _currentIndex = MutableStateFlow(0)
+    val currentIndex: StateFlow<Int> = _currentIndex
 
     private val _shouldBeep = MutableStateFlow(false)
     val shouldBeep: StateFlow<Boolean> = _shouldBeep
@@ -85,8 +84,37 @@ class TimerViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setMode(m: TimerMode) { _mode.value = m; reset() }
     fun setSetDuration(s: Int) { _setDuration.value = s.coerceIn(1, 999); prefs.edit().putInt("set", _setDuration.value).apply() }
-    fun setTime1(s: Int) { _time1.value = s.coerceIn(1, 999); prefs.edit().putInt("time1", _time1.value).apply() }
-    fun setTime2(s: Int) { _time2.value = s.coerceIn(1, 999); prefs.edit().putInt("time2", _time2.value).apply() }
+    private fun loadIntervals(): List<Int> =
+        prefs.getString("intervals", null)
+            ?.split(",")?.mapNotNull { it.trim().toIntOrNull() }?.map { it.coerceIn(1, 999) }
+            ?.take(MAX_INTERVALS)?.takeIf { it.isNotEmpty() }
+            ?: listOf(45)
+
+    private fun saveIntervals(list: List<Int>) {
+        _intervals.value = list
+        prefs.edit().putString("intervals", list.joinToString(",")).apply()
+    }
+
+    fun setInterval(index: Int, seconds: Int) {
+        val list = _intervals.value.toMutableList()
+        if (index !in list.indices) return
+        list[index] = seconds.coerceIn(1, 999)
+        saveIntervals(list)
+    }
+
+    /** Adds another work interval (copying the last one's length). Max [MAX_INTERVALS] in total. */
+    fun addInterval() {
+        val list = _intervals.value
+        if (list.size >= MAX_INTERVALS) return
+        saveIntervals(list + list.last())
+    }
+
+    /** Removes an interval, but always keeps at least one. */
+    fun removeInterval(index: Int) {
+        val list = _intervals.value
+        if (list.size <= 1 || index !in list.indices) return
+        saveIntervals(list.filterIndexed { i, _ -> i != index })
+    }
     fun setGapSeconds(s: Int) {
         _gapSeconds.value = s.coerceIn(0, MAX_GAP_SECONDS)
         _beepCountdown.value = _gapSeconds.value
@@ -114,7 +142,7 @@ class TimerViewModel(application: Application) : AndroidViewModel(application) {
         timerJob?.cancel()
         _elapsed.value = 0
         _currentRepeat.value = 0
-        _isTimeOneActive.value = true
+        _currentIndex.value = 0
         _beepCountdown.value = _gapSeconds.value
         _phase.value = TimerPhase.IDLE
         _shouldBeep.value = false
@@ -152,7 +180,9 @@ class TimerViewModel(application: Application) : AndroidViewModel(application) {
         var carried = _elapsed.value
 
         while (true) {
-            val target = if (_isTimeOneActive.value) _time1.value else _time2.value
+            val intervals = _intervals.value
+            val index = _currentIndex.value.coerceIn(0, intervals.lastIndex)
+            val target = intervals[index]
             phaseStart = System.currentTimeMillis() - carried * 1000L
             _elapsed.value = carried
             carried = 0
@@ -163,6 +193,15 @@ class TimerViewModel(application: Application) : AndroidViewModel(application) {
                 val e = ((System.currentTimeMillis() - phaseStart) / 1000).toInt()
                 _elapsed.value = e
                 if (e >= target) break
+            }
+
+            val isLastInCycle = index == intervals.lastIndex
+            // The very last interval of the very last cycle ends the timer: no rest after it.
+            if (isLastInCycle && maxRepeats > 0 && _currentRepeat.value + 1 >= maxRepeats) {
+                _currentRepeat.value = _currentRepeat.value + 1
+                _phase.value = TimerPhase.FINISHED
+                triggerBeep()
+                return
             }
 
             // Rest/gap between intervals: one beep per second for the length of the gap.
@@ -181,17 +220,12 @@ class TimerViewModel(application: Application) : AndroidViewModel(application) {
                 triggerBeep()
             }
 
-            // Advance. A cycle is complete when the second interval ends.
-            val wasTime1 = _isTimeOneActive.value
-            _isTimeOneActive.value = !wasTime1
-            if (!wasTime1) {
-                val r = _currentRepeat.value + 1
-                _currentRepeat.value = r
-                if (maxRepeats > 0 && r >= maxRepeats) {
-                    _phase.value = TimerPhase.FINISHED
-                    triggerBeep()
-                    return
-                }
+            // Advance to the next workout; after the last one, a new cycle begins at the first.
+            if (isLastInCycle) {
+                _currentRepeat.value = _currentRepeat.value + 1
+                _currentIndex.value = 0
+            } else {
+                _currentIndex.value = index + 1
             }
             _elapsed.value = 0
         }
@@ -200,6 +234,7 @@ class TimerViewModel(application: Application) : AndroidViewModel(application) {
     companion object {
         const val DEFAULT_GAP_SECONDS = 5
         const val MAX_GAP_SECONDS = 60
+        const val MAX_INTERVALS = 6   // the default one plus up to five more
     }
 }
 
@@ -214,12 +249,11 @@ fun TimerScreen(viewModel: TimerViewModel) {
     val phase by viewModel.phase.collectAsState()
     val elapsed by viewModel.elapsed.collectAsState()
     val setDuration by viewModel.setDuration.collectAsState()
-    val time1 by viewModel.time1.collectAsState()
-    val time2 by viewModel.time2.collectAsState()
+    val intervals by viewModel.intervals.collectAsState()
     val gap by viewModel.gapSeconds.collectAsState()
     val repeatCount by viewModel.repeatCount.collectAsState()
     val currentRepeat by viewModel.currentRepeat.collectAsState()
-    val isTime1Active by viewModel.isTimeOneActive.collectAsState()
+    val currentIndex by viewModel.currentIndex.collectAsState()
     val beepCountdown by viewModel.beepCountdown.collectAsState()
     val shouldBeep by viewModel.shouldBeep.collectAsState()
 
@@ -299,8 +333,8 @@ fun TimerScreen(viewModel: TimerViewModel) {
                     when (mode) {
                         TimerMode.SET -> SetModeConfig(setDuration, viewModel::setSetDuration)
                         TimerMode.CONTINUOUS -> IntervalConfig(
-                            time1, time2, gap, repeatCount,
-                            viewModel::setTime1, viewModel::setTime2,
+                            intervals, gap, repeatCount,
+                            viewModel::setInterval, viewModel::addInterval, viewModel::removeInterval,
                             viewModel::setGapSeconds, viewModel::setRepeatCount
                         )
                     }
@@ -318,11 +352,12 @@ fun TimerScreen(viewModel: TimerViewModel) {
             } else {
                 // ── Running / paused: big countdown ──
                 val resting = phase == TimerPhase.BEEPING && mode == TimerMode.CONTINUOUS
+                val safeIndex = currentIndex.coerceIn(0, intervals.lastIndex)
+                val multi = intervals.size > 1
                 val target = when {
                     mode == TimerMode.SET -> setDuration
                     resting -> gap
-                    isTime1Active -> time1
-                    else -> time2
+                    else -> intervals[safeIndex]
                 }
                 val remaining = when {
                     mode == TimerMode.SET -> (setDuration - elapsed).coerceAtLeast(0)
@@ -332,14 +367,17 @@ fun TimerScreen(viewModel: TimerViewModel) {
                 val phaseLabel = when {
                     mode == TimerMode.SET -> if (phase == TimerPhase.BEEPING) "TIME'S UP" else "REMAINING"
                     resting -> "REST"
-                    isTime1Active -> "WORK 1"
-                    else -> "WORK 2"
+                    multi -> "WORK ${safeIndex + 1}"
+                    else -> "WORK"
                 }
+                val accents = listOf(
+                    MaterialTheme.colorScheme.primary, MaterialTheme.colorScheme.secondary,
+                    MaterialTheme.colorScheme.tertiary
+                )
                 val phaseColor = when {
                     mode == TimerMode.SET -> MaterialTheme.colorScheme.primary
                     resting -> MaterialTheme.colorScheme.error
-                    isTime1Active -> MaterialTheme.colorScheme.primary
-                    else -> MaterialTheme.colorScheme.secondary
+                    else -> accents[safeIndex % accents.size]
                 }
 
                 Column(
@@ -369,10 +407,13 @@ fun TimerScreen(viewModel: TimerViewModel) {
                             if (repeatCount == 0) "Cycle $cycleNow" else "Cycle $cycleNow of $repeatCount",
                             style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Medium
                         )
+                        val nextIndex = (safeIndex + 1) % intervals.size
+                        val nextName = if (multi) "Work ${nextIndex + 1}" else "Work"
+                        val nextWork = "$nextName (${intervals[nextIndex]}s)"
                         val nextText = when {
-                            resting -> "Next: ${if (isTime1Active) "Work 2 (${time2}s)" else "Work 1 (${time1}s)"}"
-                            isTime1Active -> "Next: ${if (gap > 0) "rest ${gap}s, then " else ""}Work 2 (${time2}s)"
-                            else -> "Next: ${if (gap > 0) "rest ${gap}s, then " else ""}Work 1 (${time1}s)"
+                            resting -> "Next: $nextWork"
+                            gap > 0 -> "Next: rest ${gap}s, then $nextWork"
+                            else -> "Next: $nextWork"
                         }
                         Text(nextText, style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -457,43 +498,66 @@ private fun SetModeConfig(duration: Int, onSet: (Int) -> Unit) {
 
 @Composable
 private fun IntervalConfig(
-    time1: Int, time2: Int, gap: Int, repeats: Int,
-    onTime1: (Int) -> Unit, onTime2: (Int) -> Unit, onGap: (Int) -> Unit, onRepeats: (Int) -> Unit
+    intervals: List<Int>, gap: Int, repeats: Int,
+    onInterval: (Int, Int) -> Unit, onAdd: () -> Unit, onRemove: (Int) -> Unit,
+    onGap: (Int) -> Unit, onRepeats: (Int) -> Unit
 ) {
-    StepperCard(
-        title = "Work 1", subtitle = "First interval",
-        accent = MaterialTheme.colorScheme.primary,
-        value = time1, step = 5, min = 1, max = 999, unit = "sec", onChange = onTime1
+    val accents = listOf(
+        MaterialTheme.colorScheme.primary, MaterialTheme.colorScheme.secondary,
+        MaterialTheme.colorScheme.tertiary
     )
-    StepperCard(
-        title = "Work 2", subtitle = "Second interval",
-        accent = MaterialTheme.colorScheme.secondary,
-        value = time2, step = 5, min = 1, max = 999, unit = "sec", onChange = onTime2
-    )
+    val multi = intervals.size > 1
+
+    intervals.forEachIndexed { index, seconds ->
+        StepperCard(
+            title = if (multi) "Work ${index + 1}" else "Work",
+            subtitle = if (multi) "Workout ${index + 1} of ${intervals.size}" else "Your workout interval",
+            accent = accents[index % accents.size],
+            value = seconds, step = 5, min = 1, max = 999, unit = "sec",
+            onChange = { onInterval(index, it) },
+            onRemove = if (multi) ({ onRemove(index) }) else null
+        )
+    }
+
+    val canAdd = intervals.size < TimerViewModel.MAX_INTERVALS
+    OutlinedButton(onClick = onAdd, enabled = canAdd, modifier = Modifier.fillMaxWidth()) {
+        Icon(Icons.Default.Add, null)
+        Spacer(Modifier.width(8.dp))
+        Text(
+            if (canAdd) "Add another workout (${TimerViewModel.MAX_INTERVALS - intervals.size} more allowed)"
+            else "Maximum of ${TimerViewModel.MAX_INTERVALS} workouts reached"
+        )
+    }
+
     StepperCard(
         title = "Rest between", subtitle = "Beeps once per second (0 = single beep, no rest)",
         accent = MaterialTheme.colorScheme.error,
         value = gap, step = 1, min = 0, max = TimerViewModel.MAX_GAP_SECONDS, unit = "sec", onChange = onGap
     )
     StepperCard(
-        title = "Cycles", subtitle = "One cycle = Work 1 + Work 2. Leave at 0 to run until you stop",
+        title = "Cycles",
+        subtitle = if (multi) "One cycle = all ${intervals.size} workouts once. Leave blank to run until you stop"
+                   else "How many times to repeat. Leave blank to run until you stop",
         accent = MaterialTheme.colorScheme.tertiary,
         value = repeats, step = 1, min = 0, max = 999, unit = "", zeroText = "∞", onChange = onRepeats
     )
 
     // Plain-language summary of what will happen.
-    val cycleSeconds = time1 + time2 + 2 * gap
+    val workTotal = intervals.sum()
+    val workList = intervals.joinToString(", ") { "${it}s" }
+    val cycleSeconds = workTotal + gap * intervals.size
     Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f))) {
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text("Your timer", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
             Text(
-                "Work ${time1}s → " + (if (gap > 0) "rest ${gap}s → " else "") +
-                    "Work ${time2}s" + (if (gap > 0) " → rest ${gap}s" else "") + " → repeat",
+                (if (multi) "Workouts: $workList" else "Work ${intervals[0]}s") +
+                    (if (gap > 0) ", with ${gap}s rest between" else ", single beep between"),
                 style = MaterialTheme.typography.bodyMedium
             )
             Text(
                 if (repeats == 0) "Runs until you press End"
-                else "$repeats ${if (repeats == 1) "cycle" else "cycles"} • about ${formatTime(cycleSeconds * repeats)} total",
+                else "$repeats ${if (repeats == 1) "cycle" else "cycles"} • about " +
+                    formatTime((cycleSeconds * repeats - gap).coerceAtLeast(0)) + " total",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -506,16 +570,24 @@ private fun IntervalConfig(
 private fun StepperCard(
     title: String, subtitle: String, accent: Color,
     value: Int, step: Int, min: Int, max: Int, unit: String,
-    onChange: (Int) -> Unit, zeroText: String? = null
+    onChange: (Int) -> Unit, zeroText: String? = null, onRemove: (() -> Unit)? = null
 ) {
     var text by remember(value) { mutableStateOf(if (value == 0 && zeroText != null) "" else value.toString()) }
 
     Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Column {
-                Text(title, fontWeight = FontWeight.Bold, color = accent, style = MaterialTheme.typography.titleSmall)
-                Text(subtitle, style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Row(verticalAlignment = Alignment.Top) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(title, fontWeight = FontWeight.Bold, color = accent, style = MaterialTheme.typography.titleSmall)
+                    Text(subtitle, style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                if (onRemove != null) {
+                    IconButton(onClick = onRemove, modifier = Modifier.size(32.dp)) {
+                        Icon(Icons.Default.Delete, "Remove $title", modifier = Modifier.size(20.dp),
+                            tint = MaterialTheme.colorScheme.error)
+                    }
+                }
             }
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 FilledTonalIconButton(onClick = { onChange((value - step).coerceIn(min, max)) }, enabled = value > min) {
